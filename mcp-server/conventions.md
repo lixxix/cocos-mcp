@@ -273,10 +273,10 @@ Scene
 | `node.setProperty.engine`（直连工具） | 对象 value（`{"__uuid":...}`）会被字符串化存进去，引用字段变成垃圾字符串 | 引用赋值走 `batch_run`（对象参数保真）；赋组件引用后回读会因循环引用报 Maximum call stack，属无害——写值在报错前已完成 |
 | Sprite 组件 | `sizeMode` 默认 TRIMMED：赋 `spriteFrame` 时自动把 UITransform 改成裁剪尺寸，覆盖你设的 contentSize | 图标先设 `components.<i>.sizeMode=0`（CUSTOM）再设 contentSize |
 | 场景校验 | 节点/组件引用在 `.scene` 里序列化为 `{"__id__": N}`（不是 uuid），按 `__uuid__` 校验会误判为 null | 校验绑定时解析 `__id__` 指向的对象再比对 |
-| `node.setProperty` | `uuid` 不解析节点路径，传路径静默无效 | 只传真实 uuid（从 scene_tree / batch 结果取） |
-| `node.setProperty` | 多组件节点设 `contentSize` 静默失败 | 用 `node.setProperty.engine` 传 `{"__size":[w,h]}`（带 applied 回读，scene.save 后落盘） |
+| `node.setProperty` | 写入前按当前场景的 UUID 校验目标，节点路径会报错 | 从 scene_tree 或前一步的结果取得节点 UUID |
+| `node.setProperty` | 写入组件 `contentSize` 后会回读，实际尺寸有差异时返回错误 | 确认组件索引、Sprite 的 sizeMode 和 Layout 设置后再处理 |
 | `node.bindProperty` | `bindings` 多条数组只有第一条生效 | 每条绑定单独一次调用（可并行发） |
-| `batch.run` | `"$N"` 引用仅限同一次调用内；`node.create` 的 parent 引用无效时节点被静默建到场景根 | 跨批先取回真实 uuid 再引用；每批之后审计场景根孤儿 |
+| `batch.run` | `"$N"` 仅能引用本批已成功的步骤，缺失字段或越界下标会使当前项失败 | 通过 `data.failedIndices` 和 `data.results` 定位失败步骤，跨批使用真实 UUID |
 | `node.addComponent` | 自定义脚本解析不到类名；参数名是 `node` 不是 `uuid` | 先 `script.list` 查 cid 再传 |
 | 节点颜色 | 节点级 `color` 对渲染无效 | 设 `components.<索引>.color` |
 | `scene.capture` | 异步 repaint，刚切换节点激活状态会拿到旧帧（连续两次字节量相同即旧帧） | sleep ~1.5s 后重拍；outPath 用绝对路径 |

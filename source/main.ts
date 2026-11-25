@@ -49,7 +49,7 @@ export const methods: { [key: string]: (...any: any) => any } = {
             log('run-operation', result);
         } catch (e: any) {
             const message = e && e.message ? e.message : String(e);
-            result = { ok: false, op, error: message, cost: Date.now() - start, ts: Date.now() };
+            result = { ok: false, op, error: message, data: e?.data, cost: Date.now() - start, ts: Date.now() };
             log('run-operation', result, 'error');
         }
 
@@ -72,7 +72,7 @@ export const methods: { [key: string]: (...any: any) => any } = {
     },
 
     /**
-     * 查询本地 HTTP 桥的状态（端口 / 端口文件 / token）
+     * 查询本进程持有的 HTTP 桥状态和端口文件位置
      */
     bridgeStatus() {
         const bridge = getBridge();

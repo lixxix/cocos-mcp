@@ -4,6 +4,7 @@ import { copyFile, mkdir, readFile, readdir, stat, writeFile } from 'fs/promises
 import { basename, dirname, extname, join, resolve } from 'path';
 import { JsonSchema, OperationInfo } from './types';
 import { MAIN_BUILD } from './build-info';
+import { saveExistingAsset, withAssetRollback, withAssetWrite } from './asset-overwrite';
 import { mcpServerStatus, startMcpServer, stopMcpServer } from './mcp-process';
 
 /**
@@ -521,32 +522,52 @@ const nodeCreate: OperationDefinition = {
 const nodeDelete: OperationDefinition = {
     name: 'node.delete',
     title: '删除节点',
-    description: '通过 scene/remove-node 删除节点，默认删除层级管理器中选中的节点',
+    description: '通过 scene/remove-node 删除指定节点。删除层级管理器中当前选中的节点须显式传 uuid="@selection"',
     params: {
-        uuid: '节点 uuid，留空则删除当前选中节点',
+        uuid: '节点 uuid（多个用逗号分隔），或 @selection 删除当前选中节点',
     },
     schema: {
         type: 'object',
         properties: {
-            uuid: { type: 'string', description: '节点 uuid，留空则删除当前选中节点' },
+            uuid: { type: 'string', minLength: 1, description: '节点 uuid（多个用逗号分隔），或 @selection 删除当前选中节点' },
         },
+        required: ['uuid'],
         additionalProperties: false,
     },
     async run(params) {
-        const raw = pickString(params, 'uuid', '');
-        let list: string[] = raw.split(',').map((item) => item.trim()).filter(Boolean);
-        let source = 'params';
-        if (!list.length) {
-            list = getSelectedNodeUuids();
-            source = 'selection';
-        }
-        if (!list.length) {
-            throw new Error('没有指定节点，也没有选中任何节点');
+        const raw = pickString(params, 'uuid', '').trim();
+        const source = raw === '@selection' ? 'selection' : 'params';
+        const list = source === 'selection' ? getSelectedNodeUuids() : raw.split(',').map((id) => id.trim());
+        if (!list.length) throw new Error('uuid 指定为 @selection，但当前没有选中任何节点');
+        if (list.some((id) => !id || id === '@selection')) {
+            throw new Error('uuid 须为非空节点 uuid、逗号分隔的 uuid 列表或单独的 @selection');
         }
         await Editor.Message.request(SCENE, 'remove-node', { uuid: list.length === 1 ? list[0] : list });
         return { removed: list, source };
     },
 };
+
+async function submitProperty(item: { uuid: string; path: string; dump: any }): Promise<boolean> {
+    const accepted = await Editor.Message.request(SCENE, 'set-property', item);
+    if (accepted === false) {
+        throw new Error(`编辑器拒绝写入属性 ${item.uuid} / ${item.path}`);
+    }
+    return accepted === true;
+}
+
+/** 沿编辑器外的引擎通道核对实际值；没有确认的写入不得当成成功。 */
+async function verifyPropertyWrite(uuid: string, path: string, value: any): Promise<void> {
+    const match = /^(?:components|__comps__)\.(\d+)\.(.+)$/.exec(path);
+    const reply = await Editor.Message.request(SCENE, 'execute-scene-script', {
+        name: packageJSON.name,
+        method: 'readComponentProperty',
+        args: [uuid, match ? match[1] : 'node', match ? match[2] : path, value],
+    });
+    if (reply?.ok !== true || typeof reply.matches !== 'boolean') {
+        throw new Error(`已提交 ${uuid} / ${path}，无法回读确认：${reply?.error || '请重载扩展以加载最新场景脚本'}`);
+    }
+    if (!reply.matches) throw new Error(`已提交 ${uuid} / ${path}，场景实际值与写入值不一致`);
+}
 
 const nodeMove: OperationDefinition = {
     name: 'node.move',
@@ -584,12 +605,9 @@ const nodeMove: OperationDefinition = {
             y: pickNumber(params, 'y', 0),
             z: pickNumber(params, 'z', 0),
         };
-        const ok = await Editor.Message.request(SCENE, 'set-property', {
-            uuid,
-            path: 'position',
-            dump: { value: position },
-        });
-        return { uuid, source, path: 'position', position, applied: ok };
+        const accepted = await submitProperty({ uuid, path: 'position', dump: { value: position } });
+        if (!accepted) await verifyPropertyWrite(uuid, 'position', position);
+        return { uuid, source, path: 'position', position, applied: true };
     },
 };
 
@@ -643,8 +661,7 @@ const nodeSetProperty: OperationDefinition = {
     title: '设置属性（消息通道）',
     description:
         '通过 scene/set-property 设置节点或组件属性（走编辑器 undo 体系）。' +
-        '注意：uuid 必须是真实节点 uuid，本操作不解析节点路径（传路径会静默无效）；' +
-        '多组件节点设 contentSize 在本通道会静默失败，改用 node_set_property_engine（{"__size":[w,h]}，带 applied 回读）。' +
+        'uuid 必须是当前场景中的节点 uuid。组件 contentSize 会在写入后回读，实际尺寸不一致时返回错误。' +
         'path 写法：节点属性直接写名字（position / name / active）；组件属性写 components.<索引>.<属性>，' +
         '索引用 node_list_components 查（如 components.0.string、components.2.contentSize）。' +
         'value 是纯 JSON；结构化值（{x,y,z}/{width,height}/{r,g,b,a}）会自动识别成 cc.Vec3/cc.Size/cc.Color。' +
@@ -695,8 +712,15 @@ const nodeSetProperty: OperationDefinition = {
             dump = type ? { type, value } : { value };
         }
 
-        await Editor.Message.request(SCENE, 'set-property', { uuid, path, dump });
-        return { uuid, source, path, dump, applied: true };
+        if (!Object.prototype.hasOwnProperty.call(dump, 'value') || dump.value === undefined) {
+            throw new Error('必须指定 value 或含 value 的 dump');
+        }
+        const tree = await Editor.Message.request(SCENE, 'query-node-tree');
+        if (!findNodeInTree(tree, uuid)) throw new Error(`在当前场景中找不到节点 uuid：${uuid}`);
+        const accepted = await submitProperty({ uuid, path, dump });
+        const verify = !accepted || /^(?:components|__comps__)\.\d+\.contentSize(?:\.|$)/.test(path);
+        if (verify) await verifyPropertyWrite(uuid, path, dump.value);
+        return { uuid, source, path, dump, applied: true, verified: verify };
     },
 };
 
@@ -1079,7 +1103,7 @@ const nodeBindProperty: OperationDefinition = {
         // 4) 逐条提交：scene/set-property 每次只应用一条（变参形式第 2+ 条会被编辑器忽略，导致
         //    旧实现「bindings 多条只有第一条生效」），所以这里一次一条；代价是 N 条 undo 记录。
         for (const item of items) {
-            await (Editor.Message.request as any)(SCENE, 'set-property', item);
+            await submitProperty(item);
         }
 
         // 5) 回读验证（场景脚本通道；场景进程还没加载新方法时降级为 unavailable，不阻塞绑定本身）
@@ -1146,6 +1170,43 @@ const nodeBindProperty: OperationDefinition = {
     },
 };
 
+async function queryPrefabLink(nodeUuid: string): Promise<{ assetUuid: string | null; root: boolean }> {
+    const link = await (Editor.Message.request as any)(SCENE, 'execute-scene-script', {
+        name: packageJSON.name, method: 'prefabLink', args: [nodeUuid],
+    });
+    if (typeof link?.root !== 'boolean') throw new Error('场景进程未返回节点的预制体关联信息');
+    return link;
+}
+
+async function overwritePrefab(nodeUuid: string, assetUuid: string, file: string): Promise<void> {
+    const original = await readFile(file);
+    const before = await queryPrefabLink(nodeUuid);
+    // getdata-prefab 与 link-prefab 是 Creator 3.8.8 场景面板提供的序列化及实例链接接口。
+    const data = await (Editor.Message.request as any)(SCENE, 'getdata-prefab', nodeUuid);
+    const payload = data?.prefabData ?? data;
+    const serialized = typeof payload === 'string' ? JSON.parse(payload) : payload;
+    const rootIndex = serialized?.[0]?.data?.__id__;
+    if (!Array.isArray(serialized) || serialized[0]?.__type__ !== 'cc.Prefab' ||
+        !Number.isInteger(rootIndex) || serialized[rootIndex]?.__type__ !== 'cc.Node') {
+        throw new Error('场景进程未提供完整的 cc.Prefab 序列化数据，原预制体未修改');
+    }
+    const next = Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(serialized, null, 2));
+    await withAssetRollback(file, assetUuid, original, next, async () => {
+        if (before.root && before.assetUuid === assetUuid) {
+            // 原生应用保留实例 overrides 对应的节点及组件 fileId。
+            if (!await (Editor.Message.request as any)(SCENE, 'apply-prefab', nodeUuid)) {
+                throw new Error('编辑器未能应用预制体实例');
+            }
+        } else {
+            if (!next.equals(original)) await saveExistingAsset(file, assetUuid, next);
+            const linked = await (Editor.Message.request as any)(SCENE, 'link-prefab', nodeUuid, assetUuid);
+            if (linked === false) throw new Error('编辑器拒绝将节点关联到目标预制体');
+        }
+        const after = await queryPrefabLink(nodeUuid);
+        if (!after.root || after.assetUuid !== assetUuid) throw new Error('未确认节点与原预制体 UUID 的关联');
+    });
+}
+
 const nodeCreatePrefab: OperationDefinition = {
     name: 'node.createPrefab',
     title: '保存节点为预制体',
@@ -1156,14 +1217,14 @@ const nodeCreatePrefab: OperationDefinition = {
     params: {
         node: '节点 uuid，留空则用当前选中节点',
         url: '目标路径，如 db://assets/prefabs/Cards.prefab',
-        overwrite: '同名 .prefab 已存在时是否先删除再创建，默认 false',
+        overwrite: '同名 .prefab 已存在时是否保留资源 UUID 并覆盖，默认 false',
     },
     schema: {
         type: 'object',
         properties: {
             node: { type: 'string', description: '节点 uuid，留空则用当前选中节点' },
             url: { type: 'string', description: '目标路径 db://assets/....prefab，留空则用 db://assets/prefabs/<节点名>.prefab' },
-            overwrite: { type: 'boolean', description: '同名资源已存在时是否先删除再创建' },
+            overwrite: { type: 'boolean', description: '同名资源已存在时是否保留资源 UUID 并覆盖' },
         },
         additionalProperties: false,
     },
@@ -1220,19 +1281,23 @@ const nodeCreatePrefab: OperationDefinition = {
             }
         }
 
-        if (params?.overwrite === true) {
-            const existing: any[] = await Editor.Message.request(ASSET_DB, 'query-assets', { pattern: url });
-            const hit = (existing || []).find((asset: any) => asset.url === url);
-            if (hit) {
-                await Editor.Message.request(ASSET_DB, 'delete-asset', hit.uuid);
+        const file = dbUrlToAbs(url);
+        return withAssetWrite(file, async () => {
+            const existing = await Editor.Message.request(ASSET_DB, 'query-asset-info', url);
+            let prefabUuid: string;
+            if (existing) {
+                if (params?.overwrite !== true) throw new Error(`预制体已存在: ${url}（可传 overwrite=true 覆盖）`);
+                if (existing.type !== 'cc.Prefab' && existing.importer !== 'prefab') {
+                    throw new Error(`目标不是预制体: ${url}`);
+                }
+                await overwritePrefab(nodeUuid, existing.uuid, file);
+                prefabUuid = existing.uuid;
+            } else {
+                prefabUuid = await Editor.Message.request(SCENE, 'create-prefab', nodeUuid, url);
+                if (!prefabUuid) throw new Error(`create-prefab 没有返回资源 uuid: ${url}`);
             }
-        }
-
-        const prefabUuid = await Editor.Message.request(SCENE, 'create-prefab', nodeUuid, url);
-        if (!prefabUuid) {
-            throw new Error(`create-prefab 没有返回资源 uuid（目标已存在？可传 overwrite=true）: ${url}`);
-        }
-        return { node: nodeUuid, nodeName, url, prefabUuid, createdFolders, source };
+            return { node: nodeUuid, nodeName, url, prefabUuid, createdFolders, source };
+        });
     },
 };
 
@@ -1600,12 +1665,27 @@ const sceneScriptDemo: OperationDefinition = {
 // ---------------------------------------------------------------- 脚本 / 组件
 
 /** 等待某个脚本资源被 Creator 编译并注册为 ccclass */
-async function waitForScriptCompiled(assetUuid: string, timeoutMs = 30000): Promise<any | null> {
+async function scriptRegistration(cid: string): Promise<string | null> {
+    return (Editor.Message.request as any)(SCENE, 'execute-scene-script', {
+        name: packageJSON.name, method: 'scriptRegistration', args: [cid],
+    });
+}
+
+async function waitForScriptCompiled(
+    assetUuid: string, timeoutMs = 30000,
+    replacement?: { className: string; previousGeneration: string | null },
+): Promise<any | null> {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
         const list: any[] = await Editor.Message.request(SCENE, 'query-components');
         const found = (list || []).find((item) => item && item.assetUuid === assetUuid);
-        if (found) return found;
+        if (found) {
+            if (!replacement) return found;
+            if (found.name === replacement.className) {
+                const generation = await scriptRegistration(found.cid);
+                if (generation && generation !== replacement.previousGeneration) return found;
+            }
+        }
         await new Promise((resolve) => setTimeout(resolve, 300));
     }
     return null;
@@ -1749,43 +1829,38 @@ const scriptCreate: OperationDefinition = {
             Array.isArray(params?.imports) ? params.imports : []
         );
 
-        // overwrite=true：先删除同名旧资源再创建（不然 create-asset 会因文件已存在返回空）
-        if (overwrite) {
-            const existing: any[] = await Editor.Message.request(ASSET_DB, 'query-assets', { pattern: path });
-            const hit = (existing || []).find((asset: any) => asset.url === path);
-            if (hit) {
-                await Editor.Message.request(ASSET_DB, 'delete-asset', hit.uuid);
+        const file = dbUrlToAbs(path);
+        return withAssetWrite(file, async () => {
+            const existing = await Editor.Message.request(ASSET_DB, 'query-asset-info', path);
+            let asset = existing;
+            let compiled: any;
+            if (existing) {
+                if (!overwrite) throw new Error(`脚本已存在: ${path}（可传 overwrite=true 覆盖）`);
+                const original = await readFile(file);
+                const next = Buffer.from(source);
+                const registered = await Editor.Message.request(SCENE, 'query-components');
+                const previous = registered.find((item: any) => item.assetUuid === existing.uuid);
+                let previousGeneration = null;
+                if (previous && !original.equals(next)) previousGeneration = await scriptRegistration(previous.cid);
+                compiled = await withAssetRollback(file, existing.uuid, original, next, async () => {
+                    if (!original.equals(next)) await saveExistingAsset(file, existing.uuid, next);
+                    const found = await waitForScriptCompiled(existing.uuid, 30000, { className, previousGeneration });
+                    if (!found) throw new Error(`30 秒内未确认覆盖后的脚本完成编译注册: ${path}`);
+                    return found;
+                });
+            } else {
+                asset = await Editor.Message.request(ASSET_DB, 'create-asset', path, source);
+                if (!asset) throw new Error(`create-asset 没有返回资源信息: ${path}`);
+                compiled = await waitForScriptCompiled(asset.uuid);
             }
-        }
-
-        const created: any = await Editor.Message.request(ASSET_DB, 'create-asset', path, source);
-        if (!created) {
-            throw new Error(`create-asset 没有返回资源信息: ${path}（同名文件已存在？可传 overwrite=true 覆盖）`);
-        }
-
-        const uuid = created.uuid;
-        const compiled = await waitForScriptCompiled(uuid, 30000);
-        if (!compiled) {
-            return {
-                uuid,
-                url: created.url,
-                path,
-                className,
-                compiled: false,
-                error: '脚本已写入，但 30 秒内没有在编辑器里完成编译注册（可能语法错误，或编辑器未在编译）',
-            };
-        }
-
-        return {
-            uuid,
-            url: created.url,
-            path,
-            className,
-            compiled: true,
-            cid: compiled.cid,
-            name: compiled.name,
-            componentPath: compiled.path,
-        };
+            const result = { uuid: asset!.uuid, url: asset!.url, path, className };
+            if (!compiled) {
+                throw Object.assign(new Error('脚本已写入，但 30 秒内没有在编辑器里完成编译注册'), {
+                    data: { ...result, compiled: false },
+                });
+            }
+            return { ...result, compiled: true, cid: compiled.cid, name: compiled.name, componentPath: compiled.path };
+        });
     },
 };
 
@@ -2002,7 +2077,7 @@ const nodeDebug: OperationDefinition = {
 const sceneCapture: OperationDefinition = {
     name: 'scene.capture',
     title: '场景截图',
-    description: '截取场景面板视口为 base64 JPEG（含编辑器网格/gizmo，非运行时画面）。仅当场景中存在 Canvas 节点时可用。返回 sourceWidth/Height 为画布物理像素，outputWidth/Height 为缩放后尺寸。传 outPath 可同时把图片写到磁盘（绝对路径）',
+    description: '用场景相机离屏截取 Canvas。默认返回 MCP JPEG 图像块及尺寸：canvasWidth/Height 为渲染尺寸，outputWidth/Height 为输出尺寸。传 outPath 时将 JPEG 保存到磁盘并返回路径。',
     params: {
         maxW: '输出图宽度上限（像素），默认 768',
         outPath: '可选：把 JPEG 写到该绝对路径（目录会自动创建）',
@@ -2444,27 +2519,41 @@ const nodeCreateComponentMsg: OperationDefinition = {
  *   "$0.uuid"      —— 相对 results[i].data 的短写法。
  * 路径段支持数组下标（如 "$0.nodes[1].uuid"，对应 node.create 返回的结构化子树）。
  */
-function resolveResultRefs(value: any, results: any[]): any {
+function resolveResultRefs(value: any, results: BatchItemResult[]): any {
     if (typeof value === 'string') {
-        const m = /^\$(\d+)(?:\.([\w.[\]]+))?$/.exec(value);
-        if (!m) return value;
-        const hit = results[Number(m[1])];
-        if (!hit || !hit.ok) throw new Error(`引用 $${m[1]} 失败：该项未成功执行`);
-        const segs = (m[2] || '').split('.').filter(Boolean);
-        let cur: any = segs[0] === 'data' ? hit : hit.data;
-        for (const key of segs) {
-            const im = /^(.*?)\[(\d+)\]$/.exec(key);
-            cur = im ? cur?.[im[1]]?.[Number(im[2])] : cur?.[key];
+        if (!/^\$\d+(?:$|(?:\.|\[)\S*$)/.test(value)) return value;
+        const ref = /^\$(\d+)((?:\.\w+|\[\d+\])*)$/.exec(value);
+        if (!ref) throw new Error(`无效的批处理引用：${value}`);
+        const item = results[Number(ref[1])];
+        if (!item || !item.ok) throw new Error(`引用 ${value} 失败：第 ${ref[1]} 项尚未成功执行`);
+        const keys = ref[2].match(/\w+/g) || [];
+        if (keys[0] === 'data') keys.shift();
+        let current = item.data;
+        for (const key of keys) {
+            if (current === null || typeof current !== 'object' || !Object.prototype.hasOwnProperty.call(current, key)) {
+                throw new Error(`引用 ${value} 失败：结果路径不存在（${key}）`);
+            }
+            current = current[key];
         }
-        return cur;
+        if (current === undefined) throw new Error(`引用 ${value} 失败：结果没有值`);
+        return current;
     }
     if (Array.isArray(value)) return value.map((v) => resolveResultRefs(v, results));
     if (value && typeof value === 'object') {
-        const out: any = {};
+        const out: { [key: string]: any } = Object.create(null);
         for (const key of Object.keys(value)) out[key] = resolveResultRefs(value[key], results);
         return out;
     }
     return value;
+}
+
+interface BatchItemResult {
+    index: number;
+    op: string;
+    ok: boolean;
+    cost: number;
+    data?: any;
+    error?: string;
 }
 
 const batchRun: OperationDefinition = {
@@ -2473,7 +2562,7 @@ const batchRun: OperationDefinition = {
     description:
         '按顺序执行一组操作，把 N 次往返合并为一次调用。' +
         '每项独立进编辑器 undo 体系（一批 = 多条 undo 记录）；stopOnError=true（默认）时遇错中止，' +
-        '返回逐项结果。batch.run 不允许嵌套。' +
+        '任一项失败，调用返回错误并附已执行项结果和从 0 起的失败索引 failedIndices；已执行的写入不会回滚。batch.run 不允许嵌套。' +
         '参数值支持引用前项结果：形如 "$0.data.uuid" 的字符串会替换成第 0 项 results[0].data.uuid 的值，' +
         '也可用等价短写 "$0.uuid"（路径相对 results[i].data 解析）；可嵌套在对象/数组里' +
         '（例如 node.create 之后 node.move 传 {"uuid":"$0.data.uuid"}）；路径段支持数组下标（"$0.nodes[1].uuid" 直达模板子节点）。' +
@@ -2496,6 +2585,7 @@ const batchRun: OperationDefinition = {
                         params: { type: 'object', description: '该操作的参数，可用 "$i.path" 引用前项结果' },
                     },
                     required: ['op'],
+                    additionalProperties: false,
                 },
             },
             stopOnError: { type: 'boolean', description: '遇错是否中止，默认 true' },
@@ -2506,39 +2596,49 @@ const batchRun: OperationDefinition = {
     async run(params) {
         const items: any[] = Array.isArray(params?.items) ? params.items : [];
         if (!items.length) throw new Error('items 为空');
-        const stopOnError = params?.stopOnError !== false;
-
-        const results: any[] = [];
+        if (params.stopOnError !== undefined && typeof params.stopOnError !== 'boolean') {
+            throw new Error('stopOnError 必须为布尔值');
+        }
+        const stopOnError = params.stopOnError !== false;
+        const results: BatchItemResult[] = [];
+        const failedIndices: number[] = [];
         let aborted = false;
-        let okCount = 0;
-        let failCount = 0;
         for (let index = 0; index < items.length; index++) {
             const item = items[index];
             const op = item && typeof item.op === 'string' ? item.op.trim() : '';
             const start = Date.now();
-            if (!op || op === 'batch.run') {
-                failCount++;
-                results.push({ op, ok: false, error: op ? 'batch.run 不允许嵌套' : '缺少 op', cost: 0 });
-                if (stopOnError) { aborted = true; break; }
-                continue;
-            }
             try {
-                let itemParams = item?.params || {};
-                if (results.length && itemParams && typeof itemParams === 'object') {
-                    itemParams = resolveResultRefs(itemParams, results);
-                }
-                const operation = registryMap[op];
-                if (!operation) throw new Error(`未知操作: ${op}`);
-                const data = await operation.run(itemParams);
-                okCount++;
-                results.push({ op, ok: true, data, cost: Date.now() - start });
+                if (!op) throw new Error('缺少 op');
+                if (op === 'batch.run') throw new Error('batch.run 不允许嵌套');
+                const unknown = Object.keys(item).find((key) => key !== 'op' && key !== 'params');
+                if (unknown !== undefined) throw new Error(`批处理项不识别字段 ${unknown}，请使用 op 和 params`);
+                const itemParams = resolveResultRefs(item.params, results);
+                const data = await runOperation(op, itemParams);
+                results.push({ index, op, ok: true, data, cost: Date.now() - start });
             } catch (e) {
-                failCount++;
-                results.push({ op, ok: false, error: String((e as Error).message || e), cost: Date.now() - start });
-                if (stopOnError) { aborted = true; break; }
+                failedIndices.push(index);
+                results.push({
+                    index, op, ok: false,
+                    error: e instanceof Error ? e.message : String(e),
+                    data: (e as any)?.data,
+                    cost: Date.now() - start,
+                });
+                if (stopOnError) {
+                    aborted = true;
+                    break;
+                }
             }
         }
-        return { total: items.length, ok: okCount, failed: failCount, aborted, results };
+        const summary = {
+            total: items.length,
+            ok: results.length - failedIndices.length,
+            failed: failedIndices.length,
+            failedIndices, aborted, results,
+        };
+        if (failedIndices.length) {
+            throw Object.assign(new Error(`批处理失败，失败项索引：${failedIndices.join(', ')}`), { data: summary });
+        }
+        return summary;
     },
 };
 
@@ -2628,7 +2728,7 @@ const registry: OperationDefinition[] = [
     nodeDebug,
 ];
 
-const registryMap: { [name: string]: OperationDefinition } = {};
+const registryMap: { [name: string]: OperationDefinition } = Object.create(null);
 for (const operation of registry) {
     registryMap[operation.name] = operation;
 }
@@ -2651,5 +2751,22 @@ export async function runOperation(name: string, params: { [key: string]: any } 
         const known = registry.map((item) => item.name).join(', ');
         throw new Error(`未知操作: ${name}；可用操作: ${known}`);
     }
-    return operation.run(params || {});
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+        throw new Error(`${name} 的 params 必须为对象`);
+    }
+    const { properties, additionalProperties, required } = operation.schema;
+    if (additionalProperties === false) {
+        const unknown = Object.keys(params).find((key) => !Object.prototype.hasOwnProperty.call(properties, key));
+        if (unknown !== undefined) throw new Error(`${name} 不识别参数 ${unknown}；可用参数：${Object.keys(properties).join(', ')}`);
+    }
+    for (const key of required || []) {
+        if (!Object.prototype.hasOwnProperty.call(params, key)) throw new Error(`${name} 缺少必填参数 ${key}`);
+    }
+    // 显式传入的无效目标不能回退到选区或场景根。
+    for (const key of ['uuid', 'node', 'parent']) {
+        if (properties[key]?.type === 'string' && key in params && typeof params[key] !== 'string') {
+            throw new Error(`${name} 的目标参数 ${key} 必须是字符串`);
+        }
+    }
+    return operation.run(params);
 }

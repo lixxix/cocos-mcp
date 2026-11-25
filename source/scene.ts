@@ -1,4 +1,5 @@
 import { join } from 'path';
+import { randomBytes } from 'crypto';
 
 /**
  * 场景脚本（scene script）
@@ -30,6 +31,7 @@ try {
 }
 
 let cachedEngine: any = null;
+const scriptGenerations = new WeakMap<Function, string>();
 
 /** 获取引擎对象，失败时抛出可读错误 */
 function getEngine(): any {
@@ -128,6 +130,20 @@ function describeRef(cc: any, value: any): any {
     return { kind: 'raw', value: plain(value) };
 }
 
+/** 对照调用者提交的 JSON 字段读取引擎值，避免展开含循环引用的节点和组件。 */
+function matchesPropertyValue(actual: any, expected: any): boolean {
+    if (actual === expected) return true;
+    if (!actual || !expected || typeof actual !== 'object' || typeof expected !== 'object') return false;
+    if (Array.isArray(actual) !== Array.isArray(expected)) return false;
+    if (Array.isArray(expected) && actual.length !== expected.length) return false;
+    return Object.keys(expected).every((key) => {
+        if (key === 'uuid' && typeof expected.uuid === 'string') {
+            return (actual.uuid || actual._uuid) === expected.uuid;
+        }
+        return key in actual && matchesPropertyValue(actual[key], expected[key]);
+    });
+}
+
 /**
  * 把 JSON 值解析成引擎对象：
  *   { __uuid: 'xxx' }      -> 场景里的节点 / 组件实例（引用绑定）
@@ -214,6 +230,24 @@ export function unload(): void {
 
 /** 场景脚本对外暴露的方法，通过 execute-scene-script 调用 */
 export const methods = {
+    scriptRegistration(cid: string): string | null {
+        const cls = getEngine().js.getClassById(cid);
+        if (typeof cls !== 'function') return null;
+        let generation = scriptGenerations.get(cls);
+        if (!generation) {
+            generation = randomBytes(16).toString('hex');
+            scriptGenerations.set(cls, generation);
+        }
+        return generation;
+    },
+
+    prefabLink(nodeUuid: string): { assetUuid: string | null; root: boolean } {
+        const node = findByUuid(getEngine().director.getScene(), nodeUuid);
+        if (!node) throw new Error(`场景里找不到节点: ${nodeUuid}`);
+        const info = node._prefab;
+        return { assetUuid: info?.asset?._uuid || null, root: info?.root === node };
+    },
+
     /**
      * 读取引擎与当前场景信息
      */
@@ -468,7 +502,7 @@ export const methods = {
      * @param component 组件索引（字符串数字）/ 类名 / 组件 uuid；'node' 或空表示节点本身
      * @param prop 属性名
      */
-    readComponentProperty(nodeUuid: string, component: string, prop: string): any {
+    readComponentProperty(nodeUuid: string, component: string, prop: string, expected?: any): any {
         const cc = getEngine();
         const scene = cc.director.getScene();
         if (!scene) {
@@ -483,9 +517,8 @@ export const methods = {
         const compSpec = String(component || '').trim();
         if (compSpec && compSpec !== 'node') {
             if (/^\d+$/.test(compSpec)) {
-                host = (node.components || [])[parseInt(compSpec, 10)] || null;
-            }
-            if (!host) {
+                host = (node.components || [])[Number(compSpec)] || null;
+            } else {
                 host = (node.components || []).find((comp: any) => {
                     if (!comp) return false;
                     if (comp.uuid === compSpec) return true;
@@ -508,7 +541,17 @@ export const methods = {
 
         let value: any;
         try {
-            value = host[prop];
+            value = host;
+            const keys = prop.split('.');
+            // Inspector 的节点 rotation 字段对应角度；引擎 node.rotation 自身是四元数。
+            if (expected !== undefined && host === node && keys[0] === 'rotation') keys[0] = 'eulerAngles';
+            for (const key of keys) {
+                if (value == null || !(key in Object(value))) {
+                    return { ok: false, error: `属性不存在：${prop}` };
+                }
+                value = value[key];
+            }
+            if (expected !== undefined) return { ok: true, matches: matchesPropertyValue(value, expected) };
         } catch (e: any) {
             return { ok: false, error: `读取属性 ${prop} 失败: ${e?.message ?? String(e)}` };
         }

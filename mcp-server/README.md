@@ -155,6 +155,7 @@ curl -s -X DELETE http://127.0.0.1:3002/mcp -H "Mcp-Session-Id: <会话 id>"
 | `COCOS_MCP_PORT` | HTTP 监听端口 | `3002` |
 | `COCOS_MCP_PATH` | HTTP 端点路径 | `/mcp` |
 | `COCOS_MCP_TOKEN` | 可选，静态 Bearer 鉴权 token | 空（不鉴权） |
+| `COCOS_MCP_ALLOWED_ORIGINS` | 额外允许的浏览器来源，多个完整 HTTP(S) Origin 用逗号分隔，如 `http://localhost:5173` | 默认允许监听端口上的 HTTP 回环来源 |
 
 ## 工具
 
@@ -166,7 +167,7 @@ curl -s -X DELETE http://127.0.0.1:3002/mcp -H "Mcp-Session-Id: <会话 id>"
 | `scene_status` | 场景就绪 / 脏标记 / 选中节点 | — |
 | `scene_tree` | 场景节点树（含 uuid、组件、坐标） | — |
 | `node_create` | 创建节点；`builtin`/`prefab` 可一步实例化内置模板或任意预制体（完整子树 + 默认资源引用）。模板模式返回结构化 `nodes:[{name,uuid,parent,components}]`（父在前），`batch_run` 里用 `"$N.nodes[i].uuid"` 引用子节点，无需解析 `subtree` 文本 | `name?`, `parent?`, `builtin?`, `prefab?` |
-| `node_delete` | 删除节点 | `uuid?` |
+| `node_delete` | 删除指定节点。传 `"@selection"` 可删除编辑器当前选中的节点 | `uuid`（单个 UUID、逗号分隔的 UUID 或 `@selection`） |
 | `node_move` | 移动节点（编辑器消息通道，走 undo） | `uuid?`, `x?`, `y?`, `z?` |
 | `node_move_engine` | 移动节点（场景脚本引擎通道） | `uuid?`, `x?`, `y?`, `z?` |
 | `node_set_property` | 设置属性（消息通道，走 undo）：Label 文本 / 尺寸 / 颜色 / `@property` 引用绑定 | `uuid?`, `path`, `value?`, `type?`, `dump?` |
@@ -188,7 +189,7 @@ curl -s -X DELETE http://127.0.0.1:3002/mcp -H "Mcp-Session-Id: <会话 id>"
 | `node_remove_component` | 移除组件 | `component` |
 | `node_list_components` | 列出节点上的组件（`node_set_property` 的 path 索引来源） | `node?` |
 | `node_debug` | 节点原始 dump（摸字段名用） | `node` |
-| `scene_capture` | 场景视口截图，base64 JPEG（需场景含 Canvas；可传 outPath 落盘） | `maxW?`, `outPath?` |
+| `scene_capture` | 通过场景相机离屏截取 Canvas。默认返回 MCP JPEG 图像块和尺寸。传 `outPath` 时保存到磁盘并返回路径 | `maxW?`, `outPath?` |
 | `scene_reopen` | 保存并重开当前场景（外部写入的 .ts 编译后需这一步才能在引擎里挂载） | — |
 | `scene_create` | 新建场景，等价资源管理器右键「新建 → 场景」（`asset-db/new-asset` + 内置模板；父目录自动创建；勿用 create-asset(null)——那会建出目录）；`open=true` 打开并轮询确认切换完成；预制体模式下 `open=true` 直接报错（`assumeClean=true` 跳过） | `url`, `template?`('2d'/'empty'), `open?`, `overwrite?`, `openTimeout?`, `assumeClean?` |
 | `project_set_design_resolution` | 设置项目设计分辨率（等价项目设置面板；Profile 落盘 + 广播刷新画布，返回回读与落盘校验） | `width`, `height`, `fitWidth?`, `fitHeight?` |
@@ -227,6 +228,8 @@ curl -s -X DELETE http://127.0.0.1:3002/mcp -H "Mcp-Session-Id: <会话 id>"
 `script_create` 内部会**轮询等待脚本被 Creator 编译并注册为 ccclass**（默认 30 秒），
 拿不到 cid 时会明确报错而不是静默返回。
 
+`script_create` 和 `node_create_prefab` 使用 `overwrite: true` 更新已有资产时保留原 UUID。脚本覆盖后会核对编译注册，预制体覆盖后会检查源节点关联的资产。验证失败时，服务尝试恢复本次写入前的内容。如果期间出现其他编辑或自动恢复失败，错误的 `data.backup` 提供原文件副本的位置。
+
 `node_set_property` 的 path 写法（组件索引用 `node_list_components` 查）：
 
 | path | 效果 |
@@ -237,7 +240,11 @@ curl -s -X DELETE http://127.0.0.1:3002/mcp -H "Mcp-Session-Id: <会话 id>"
 | `components.0.color` | 颜色（value 传 `{r,g,b,a}`，自动补 `cc.Color`） |
 | `components.3.tipLabel` | 自定义脚本属性（普通值）。**引用绑定一律改用 `node_bind_property`**，不要再手工拼 dump |
 
-参数留空时，`node_*` 系列会回退到层级管理器当前选中的节点。
+`node_set_property` 接受当前场景的节点 UUID。它会检查编辑器的写入结果，对组件 `contentSize` 额外回读。对未返回布尔确认的写入，它也会回读，遇到不一致或无法确认时返回错误。
+
+`node_delete` 必须显式指定目标。需要操作层级管理器中的选区时，传 `{"uuid":"@selection"}`。
+
+`batch_run` 从第 0 项起验证结果引用。字段缺失、数组下标越界或被引用步骤失败时，当前项在调用编辑器前失败。任一步失败时 MCP 返回 `isError: true`，文本中的 `data.results` 保留已执行步骤，`data.failedIndices` 是从 0 起的失败索引。默认遇错中止，`stopOnError: false` 会继续执行后续独立步骤。已执行的写入保留。
 
 ### 引用绑定：`node_bind_property`
 
@@ -270,9 +277,9 @@ node_bind_property({
 
 ## 安全
 
-- MCP HTTP 端点与扩展桥都只监听 `127.0.0.1`，不对外暴露；
+- MCP HTTP 端点默认监听 `127.0.0.1`。携带未允许 Origin 的请求返回 403，不发送 Origin 的原生 MCP 客户端可直接连接。
 - 需要鉴权时设置 `COCOS_MCP_TOKEN`，所有 MCP 请求必须带 `Authorization: Bearer <token>`，缺失返回 401；
-- 扩展桥每次启动生成随机 token，所有 `/op`、`/ops` 请求必须带 `Authorization: Bearer <token>`，缺失返回 401；
+- 扩展桥只监听 `127.0.0.1`，拒绝携带 Origin 的请求。`/health`、`/op` 和 `/ops` 需要内部 Bearer token。`bridge_status` 根据探活结果和进程身份报告运行状态，诊断结果只包含连接与版本信息。
 - 请求与响应全部是纯 JSON（跨进程 IPC 限制）。
 
 ## 开发

@@ -2,7 +2,7 @@
     "$schema": "./@types/schema/package/index.json",
     "package_version": 2,
     "name": "cocos-mcp",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "author": "lixxix",
     "editor": ">=3.8.8",
     "update": {
@@ -12,7 +12,9 @@
     },
     "scripts": {
         "preinstall": "node ./scripts/preinstall.js",
-        "build": "npx tsc",
+        "build": "tsc",
+        "docs:tools": "npm run build && node scripts/sync-tool-docs.js",
+        "test": "npm run build && node scripts/sync-tool-docs.js --check && node --test",
         "pack:zip": "node ./scripts/pack.js"
     },
     "description": "i18n:cocos-mcp.description",
@@ -51,6 +53,8 @@
             "script": "./dist/scene.js",
             "methods": [
                 "engineInfo",
+                "scriptRegistration",
+                "prefabLink",
                 "createNode",
                 "moveNode",
                 "listNodes",
@@ -88,7 +92,7 @@
                     "bridgeStatus"
                 ],
                 "public": true,
-                "description": "查询本地 HTTP 桥状态：端口、端口文件路径、鉴权 token"
+                "description": "查询本地 HTTP 桥状态、端口、端口文件路径与构建版本"
             },
             "mcp-start": {
                 "methods": [

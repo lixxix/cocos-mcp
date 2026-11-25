@@ -8,7 +8,7 @@ MCP 协议为手写实现（JSON-RPC 2.0），零第三方 SDK 依赖；默认 S
 
 ## 特性
 
-- **35 个 MCP 工具**（33 op + 2 内置）：场景树查询、场景新建 / 打开预制体、节点增删移动、组件挂载、引用绑定（等价属性检查器拖拽，支持嵌套 prefab 与批量）、预制体保存、TS 脚本创建（等编译拿 cid）、资源导入 / 删除、场景截图、项目设计分辨率、批量执行（参数可引用前项结果）；
+- **编辑器工具**支持场景树查询、场景新建 / 打开预制体、节点增删移动、组件挂载、引用绑定（等价属性检查器拖拽，支持嵌套 prefab 与批量）、预制体保存、TS 脚本创建、资源导入 / 删除、场景截图、项目设计分辨率和批量执行（参数可引用前项结果）。
 - **消息通道优先**：操作走 `Editor.Message`，进编辑器 undo / dirty 体系，可正常保存进 scene / prefab；
 - **进程托管**：面板一键启动 / 停止 MCP Server 子进程，扩展重载时自动回收；
 - **AI 协作规范注入**：一键把设计规范写入项目根 `AGENTS.md`（锚点幂等合并，不碰用户内容），AI 助手会话自动读取；MCP 侧同步提供 `conventions` 工具；
@@ -88,18 +88,26 @@ ZCode / Claude Code 风格配置：
 - **「版本与更新」**：显示当前 / 最新版本，发现新版本时高亮，一键更新后自动重载扩展（见「扩展自更新」）；
 - **「重载扩展」**：改完扩展代码后一键重载，等价于扩展管理器停用再启用。
 
-## 工具一览（33 op + 2 内置 = 35）
+## 工具一览
+
+<!-- tool-catalog:start -->
+
+共 36 个 MCP 工具，包括 34 项编辑器操作和 2 个内置工具。
 
 | 分组 | 工具 |
 |---|---|
-| 场景 | `scene_status` `scene_tree` `scene_create` `scene_save` `scene_reopen` `scene_capture` |
-| 预制体 | `node_create_prefab` `prefab_open` |
-| 项目 | `project_set_design_resolution`（设计分辨率，等价项目设置面板） |
-| 节点 | `node_create` `node_delete` `node_move`(`_engine`) `node_set_property`(`_engine`) `node_bind_property` `node_create_prefab` `node_debug` |
-| 组件 / 脚本 | `node_add_component` `node_remove_component` `node_list_components` `node_create_component_msg` `script_create` `script_list` `scene_script_info` `scene_script_demo` |
-| 资源 | `asset_list` `asset_delete` `asset_import` |
-| 批量 / 进程 | `batch_run`（参数支持 `"$0.uuid"` 引用前项结果） `mcp_status` `mcp_restart` `editor_info` |
-| 内置 | `bridge_status`（桥接诊断） `conventions`（开发规范查询） |
+| 场景 | `scene_capture` `scene_close` `scene_create` `scene_open` `scene_reopen` `scene_save` `scene_script_demo` `scene_script_info` `scene_status` `scene_tree` |
+| 节点与组件 | `node_add_component` `node_bind_property` `node_create` `node_create_component_msg` `node_create_prefab` `node_debug` `node_delete` `node_list_components` `node_move` `node_move_engine` `node_remove_component` `node_set_property` `node_set_property_engine` |
+| 预制体 | `prefab_open` |
+| 脚本 | `script_create` `script_list` |
+| 资源 | `asset_delete` `asset_import` `asset_list` |
+| 项目 | `project_set_design_resolution` |
+| 编辑器 | `editor_info` |
+| 批处理 | `batch_run` |
+| 服务进程 | `mcp_restart` `mcp_status` |
+| 内置 | `bridge_status` `conventions` |
+
+<!-- tool-catalog:end -->
 
 完整参数说明与 `node_set_property` 的 path 写法见 [mcp-server/README.md](./mcp-server/README.md)。
 
@@ -131,8 +139,8 @@ scene / asset-db（Cocos Creator）
 
 ## 安全
 
-- MCP HTTP 端点与扩展桥都只监听 `127.0.0.1`，不对外暴露；
-- 桥每次启动生成随机 token，所有 `/op`、`/ops` 请求必须带 `Authorization: Bearer <token>`；
+- MCP HTTP 端点默认监听 `127.0.0.1`。浏览器客户端使用服务监听端口的本机回环来源，其他可信来源可通过 `COCOS_MCP_ALLOWED_ORIGINS` 配置。
+- 内部桥只监听 `127.0.0.1`，拒绝带浏览器 Origin 的请求。`/health`、`/ops` 和 `/op` 均校验每次启动生成的 Bearer token。
 - 可选 `COCOS_MCP_TOKEN` 为 MCP 端点本身加静态鉴权，缺失返回 401；
 - 走消息通道的操作进入编辑器 undo 历史，误操作可撤销。
 
@@ -140,7 +148,9 @@ scene / asset-db（Cocos Creator）
 
 ```bash
 npm install
-npm run build        # npx tsc：source/ -> dist/
+npm run build        # 编译扩展到 dist/
+npm run docs:tools   # 工具注册表有变更时，重新编译并同步中英文工具表
+npm test             # 编译、检查工具表是否同步，并运行回归测试
 ```
 
 - 改 `source/operations.ts`：桥按调用热加载最新 dist，无需重载扩展；

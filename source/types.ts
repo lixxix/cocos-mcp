@@ -19,7 +19,7 @@ export interface OperationResult {
     ok: boolean;
     /** 操作名 */
     op: string;
-    /** 成功时的数据 */
+    /** 操作结果。发生部分失败时也可包含已完成步骤和失败索引。 */
     data?: any;
     /** 失败时的错误描述 */
     error?: string;

@@ -22,6 +22,7 @@
  *   COCOS_MCP_PORT      HTTP 监听端口（默认 3002）
  *   COCOS_MCP_PATH      HTTP 端点路径（默认 /mcp）
  *   COCOS_MCP_TOKEN     可选。设置后所有 MCP 请求必须带 Authorization: Bearer <token>
+ *   COCOS_MCP_ALLOWED_ORIGINS 可选。逗号分隔的额外浏览器 Origin（完整 http(s) 来源）
  *
  * 命令行：
  *   node index.js               以 Streamable HTTP 模式运行（默认）
@@ -109,9 +110,8 @@ function readBridgeFile() {
     }
 }
 
-function bridgeRequest(method, urlPath, body) {
+function bridgeRequest(method, urlPath, body, bridge = readBridgeFile()) {
     return new Promise((resolve, reject) => {
-        const bridge = readBridgeFile();
         if (!bridge) {
             reject(new Error(
                 `找不到桥端口文件：${BRIDGE_FILE}\n` +
@@ -134,27 +134,56 @@ function bridgeRequest(method, urlPath, body) {
             headers,
         }, (res) => {
             const chunks = [];
+            res.on('error', reject);
             res.on('data', (chunk) => chunks.push(chunk));
             res.on('end', () => {
+                if (res.statusCode < 200 || res.statusCode >= 300) {
+                    reject(new Error(res.statusCode === 401
+                        ? '桥鉴权失败（HTTP 401），请重新加载扩展'
+                        : `扩展桥返回 HTTP ${res.statusCode}`));
+                    return;
+                }
                 const text = Buffer.concat(chunks).toString('utf8');
                 let parsed;
                 try {
                     parsed = text ? JSON.parse(text) : {};
                 } catch (e) {
-                    reject(new Error(`桥返回的不是合法 JSON（HTTP ${res.statusCode}）：${text.slice(0, 200)}`));
-                    return;
-                }
-                if (res.statusCode === 401) {
-                    reject(new Error(`桥鉴权失败（HTTP 401），token 可能已过期，请重新加载扩展`));
+                    reject(new Error(`桥返回的不是合法 JSON（HTTP ${res.statusCode}）`));
                     return;
                 }
                 resolve(parsed);
             });
         });
         req.on('error', (e) => reject(new Error(`无法连接扩展桥 http://127.0.0.1:${bridge.port}：${e.message}`)));
+        if (urlPath === '/health') {
+            req.setTimeout(2000, () => req.destroy(new Error('健康检查超时')));
+        }
         if (payload !== null) req.write(payload);
         req.end();
     });
+}
+
+async function getBridgeStatus() {
+    const bridge = readBridgeFile();
+    const status = { bridgeFile: BRIDGE_FILE, projectDir: PROJECT_DIR, bridge: null, running: false };
+    if (!bridge) return status;
+
+    const { port, pid, build, file, projectPath, startedAt } = bridge;
+    status.bridge = { port, pid, build, file, projectPath, startedAt };
+    try {
+        const health = await bridgeRequest('GET', '/health', undefined, bridge);
+        if (health?.ok !== true || !Number.isInteger(pid) || health.pid !== pid) {
+            throw new Error('健康检查未确认端口文件记录的桥进程');
+        }
+        status.health = {
+            ok: true, build: health.build, projectPath: health.projectPath,
+            editorVersion: health.editorVersion, startedAt: health.startedAt, pid: health.pid,
+        };
+        status.running = true;
+    } catch (e) {
+        status.healthError = e.message;
+    }
+    return status;
 }
 
 // ---------------------------------------------------------------- 工具
@@ -245,26 +274,30 @@ async function listTools() {
     return tools;
 }
 
+/** 文本保留操作元数据，客户端可通过 imageContentIndex 找到对应的 MCP 图像块。 */
+function operationToolResult(result) {
+    const images = [];
+    function extractCapture(item) {
+        if (item?.op !== 'scene.capture' || !item.ok || typeof item.data?.base64 !== 'string' || !item.data.base64) return;
+        const { base64, ...metadata } = item.data;
+        images.push({ type: 'image', mimeType: 'image/jpeg', data: base64 });
+        item.data = { ...metadata, imageContentIndex: images.length };
+    }
+    if (result.op === 'batch.run' && Array.isArray(result.data?.results)) {
+        result.data.results.forEach(extractCapture);
+    } else {
+        extractCapture(result);
+    }
+    return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }, ...images], isError: !result.ok };
+}
+
 /** 调用一个 tool */
 async function callTool(name, args) {
     if (name === 'bridge_status') {
-        const bridge = readBridgeFile();
-        const payload = {
-            bridgeFile: BRIDGE_FILE,
-            projectDir: PROJECT_DIR,
-            bridge: bridge || null,
-            running: !!bridge,
-        };
-        if (bridge) {
-            try {
-                payload.health = await bridgeRequest('GET', '/health');
-            } catch (e) {
-                payload.healthError = e && e.message ? e.message : String(e);
-            }
-        }
+        const payload = await getBridgeStatus();
         return {
             content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
-            isError: !bridge,
+            isError: !payload.running,
         };
     }
 
@@ -301,10 +334,7 @@ async function callTool(name, args) {
     }
 
     const result = await bridgeRequest('POST', '/op', { op: op.name, params: args || {} });
-    return {
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-        isError: !result.ok,
-    };
+    return operationToolResult(result);
 }
 
 // ---------------------------------------------------------------- MCP 协议
@@ -375,18 +405,36 @@ function httpLog(...args) {
     console.log('[cocos-mcp-server]', ...args);
 }
 
-function corsHeaders() {
-    return {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, Mcp-Session-Id, Last-Event-ID, MCP-Protocol-Version',
-        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-        'Access-Control-Max-Age': '86400',
-    };
+function configuredOrigins() {
+    const allowed = new Set();
+    for (const raw of (process.env.COCOS_MCP_ALLOWED_ORIGINS || '').split(',')) {
+        const entry = raw.trim();
+        if (!entry) continue;
+        const url = new URL(entry);
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+            url.pathname !== '/' || url.search || url.hash || url.hostname.includes('*')) {
+            throw new Error('COCOS_MCP_ALLOWED_ORIGINS 仅接受完整 HTTP(S) 来源，格式为 协议://主机[:端口]');
+        }
+        allowed.add(url.origin);
+    }
+    return allowed;
+}
+
+function acceptBrowserOrigin(req, res, allowed) {
+    res.setHeader('Vary', 'Origin');
+    const origin = req.headers.origin;
+    if (origin === undefined) return true;
+    if (!allowed.has(origin)) return false;
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id, Last-Event-ID, MCP-Protocol-Version');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+    return true;
 }
 
 function writeJson(res, status, payload, extraHeaders) {
     const body = JSON.stringify(payload);
-    const headers = Object.assign(corsHeaders(), extraHeaders);
+    const headers = { ...extraHeaders };
     headers['Content-Type'] = 'application/json; charset=utf-8';
     headers['Content-Length'] = Buffer.byteLength(body);
     res.writeHead(status, headers);
@@ -394,7 +442,7 @@ function writeJson(res, status, payload, extraHeaders) {
 }
 
 function writeEmpty(res, status, extraHeaders) {
-    const headers = Object.assign(corsHeaders(), { 'Content-Length': 0 }, extraHeaders);
+    const headers = { 'Content-Length': 0, ...extraHeaders };
     res.writeHead(status, headers);
     res.end();
 }
@@ -510,9 +558,14 @@ function handleDelete(req, res) {
 }
 
 function startHttp() {
+    const allowed = configuredOrigins();
     const server = http.createServer((req, res) => {
         void (async () => {
             try {
+                if (!acceptBrowserOrigin(req, res, allowed)) {
+                    httpError(res, 403, null, JSON_RPC_ERROR.INVALID_REQUEST, '此浏览器 Origin 未获允许');
+                    return;
+                }
                 const url = normalizePath((req.url || '/').split('?')[0]);
                 if (url !== HTTP_PATH) {
                     writeJson(res, 404, { error: `未知端点 ${req.method} ${url}，MCP 端点是 ${HTTP_PATH}` });
@@ -579,14 +632,17 @@ function startHttp() {
     server.listen(HTTP_PORT, HTTP_HOST, () => {
         const address = server.address();
         const port = typeof address === 'object' && address ? address.port : HTTP_PORT;
+        for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+            allowed.add(new URL(`http://${host}:${port}`).origin);
+        }
         httpLog(`MCP Streamable HTTP 已启动: http://${HTTP_HOST}:${port}${HTTP_PATH}`);
         httpLog(`项目目录  : ${PROJECT_DIR}`);
         httpLog(`桥端口文件: ${BRIDGE_FILE}`);
         const bridge = readBridgeFile();
         if (bridge) {
-            httpLog(`桥状态    : 运行中 http://127.0.0.1:${bridge.port}（pid ${bridge.pid}）`);
+            httpLog(`桥端口记录: http://127.0.0.1:${bridge.port}（pid ${bridge.pid}，用 bridge_status 探活）`);
         } else {
-            httpLog('桥状态    : 未启动（请在 Creator 里打开 cocos-mcp 扩展面板；桥就绪前 tools/list 只会返回 bridge_status）');
+            httpLog('未找到桥端口文件；桥就绪前 tools/list 仅返回内置工具');
         }
         if (AUTH_TOKEN) httpLog('鉴权      : 已开启（Authorization: Bearer ***）');
     });
@@ -660,18 +716,15 @@ async function selfCheck() {
     console.log('项目目录  :', PROJECT_DIR);
     console.log('端口文件  :', BRIDGE_FILE);
     console.log('传输模式  :', MODE === 'stdio' ? 'stdio' : `Streamable HTTP http://${HTTP_HOST}:${HTTP_PORT}${HTTP_PATH}`);
-    const bridge = readBridgeFile();
-    if (!bridge) {
-        console.log('桥状态    : 未启动（请在 Creator 里打开 cocos-mcp 扩展面板）');
-        process.exit(1);
-    }
+    const status = await getBridgeStatus();
+    if (!status.running) throw new Error(status.healthError || '未找到桥端口文件');
+    const bridge = status.bridge;
     console.log('桥状态    : 运行中');
     console.log('  地址    :', `http://127.0.0.1:${bridge.port}`);
     console.log('  pid     :', bridge.pid);
     console.log('  build   :', bridge.build);
 
-    const health = await bridgeRequest('GET', '/health');
-    console.log('健康检查  :', JSON.stringify(health));
+    console.log('健康检查  :', JSON.stringify(status.health));
 
     const tools = await listTools();
     console.log(`\n工具列表（${tools.length} 个）：`);
@@ -683,13 +736,17 @@ async function selfCheck() {
 
 // ---------------------------------------------------------------- 入口
 
-if (process.argv.includes('--check')) {
-    selfCheck().catch((e) => {
-        console.error('自检失败：', e && e.message ? e.message : e);
-        process.exit(1);
-    });
-} else if (MODE === 'stdio') {
-    startStdio();
-} else {
-    startHttp();
+module.exports = { BUILTIN_TOOLS, toToolName };
+
+if (require.main === module) {
+    if (process.argv.includes('--check')) {
+        selfCheck().catch((e) => {
+            console.error('自检失败：', e && e.message ? e.message : e);
+            process.exit(1);
+        });
+    } else if (MODE === 'stdio') {
+        startStdio();
+    } else {
+        startHttp();
+    }
 }

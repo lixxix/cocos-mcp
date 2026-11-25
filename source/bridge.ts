@@ -68,9 +68,6 @@ function sendJson(res: ServerResponse, status: number, payload: any): void {
     res.writeHead(status, {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': Buffer.byteLength(body),
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     });
     res.end(body);
 }
@@ -101,14 +98,19 @@ export function startBridge(): BridgeInfo | null {
     const created = createServer((req, res) => {
         void (async () => {
             try {
-                if (req.method === 'OPTIONS') {
-                    sendJson(res, 204, {});
+                // 此桥仅供 MCP 子进程访问，不向浏览器页面提供跨域接口。
+                if (req.headers.origin !== undefined) {
+                    sendJson(res, 403, { ok: false, error: '扩展桥不接受浏览器 Origin' });
                     return;
                 }
 
                 const url = (req.url || '/').split('?')[0];
 
-                // 健康检查不需要鉴权，方便探活
+                if (!authorized(req)) {
+                    sendJson(res, 401, { ok: false, error: '未授权：缺少或错误的 Bearer token' });
+                    return;
+                }
+
                 if (req.method === 'GET' && url === '/health') {
                     sendJson(res, 200, {
                         ok: true,
@@ -118,11 +120,6 @@ export function startBridge(): BridgeInfo | null {
                         startedAt: info?.startedAt,
                         pid: process.pid,
                     });
-                    return;
-                }
-
-                if (!authorized(req)) {
-                    sendJson(res, 401, { ok: false, error: '未授权：缺少或错误的 Bearer token' });
                     return;
                 }
 
@@ -148,7 +145,7 @@ export function startBridge(): BridgeInfo | null {
                         sendJson(res, 200, { ok: true, op, data, cost: Date.now() - start, ts: Date.now() });
                     } catch (e: any) {
                         const message = e && e.message ? e.message : String(e);
-                        sendJson(res, 200, { ok: false, op, error: message, cost: Date.now() - start, ts: Date.now() });
+                        sendJson(res, 200, { ok: false, op, error: message, data: e?.data, cost: Date.now() - start, ts: Date.now() });
                     }
                     return;
                 }

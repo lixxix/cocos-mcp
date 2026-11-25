@@ -8,7 +8,7 @@ The MCP protocol (JSON-RPC 2.0) is hand-written with zero third-party SDKs. Stre
 
 ## Features
 
-- **31 MCP tools** (29 ops + 2 built-ins): scene tree query, node CRUD & move, component attach, reference binding (equivalent to Inspector drag & drop, nested prefabs and batch supported), prefab saving, TS script creation (waits for compile to get the cid), asset import / delete, scene capture, batch runs (params can reference previous results);
+- **Editor tools** cover scene queries and creation, node editing, component attachment, Inspector-style reference binding in nested prefabs and batches, prefab saving, TypeScript script creation, asset import and deletion, scene capture, and project design resolution. Batch parameters can reference earlier results.
 - **Message channel first**: operations go through `Editor.Message` and enter the editor's undo / dirty system, so they persist into scenes / prefabs normally;
 - **Process management**: start / stop the mcp-server child process from the panel; it is recycled when the extension reloads;
 - **AI conventions injection**: one click writes the design guideline into the project root `AGENTS.md` (idempotent anchor merge, user content untouched); a matching `conventions` tool is exposed over MCP;
@@ -88,16 +88,26 @@ Set `COCOS_MCP_TOKEN=<random-string>` before starting, then add to the client co
 - **Version & Update**: shows current / latest version, highlights when an update is available, one-click update with automatic extension reload (see "Self-Update");
 - **Reload Extension**: one-click reload after changing extension code.
 
-## Tool Overview (29 ops + 2 built-ins = 31)
+## Tool Overview
+
+<!-- tool-catalog:start -->
+
+36 MCP tools, including 34 editor operations and 2 built-in tools.
 
 | Group | Tools |
 |---|---|
-| Scene | `scene_status` `scene_tree` `scene_save` `scene_reopen` `scene_capture` |
-| Node | `node_create` `node_delete` `node_move`(`_engine`) `node_set_property`(`_engine`) `node_bind_property` `node_create_prefab` `node_debug` |
-| Component / script | `node_add_component` `node_remove_component` `node_list_components` `node_create_component_msg` `script_create` `script_list` `scene_script_info` `scene_script_demo` |
-| Asset | `asset_list` `asset_delete` `asset_import` |
-| Batch / process | `batch_run` (params may reference previous results via `"$0.uuid"`) `mcp_status` `mcp_restart` `editor_info` |
-| Built-in | `bridge_status` (bridge diagnostics) `conventions` (guideline query) |
+| Scenes | `scene_capture` `scene_close` `scene_create` `scene_open` `scene_reopen` `scene_save` `scene_script_demo` `scene_script_info` `scene_status` `scene_tree` |
+| Nodes and components | `node_add_component` `node_bind_property` `node_create` `node_create_component_msg` `node_create_prefab` `node_debug` `node_delete` `node_list_components` `node_move` `node_move_engine` `node_remove_component` `node_set_property` `node_set_property_engine` |
+| Prefabs | `prefab_open` |
+| Scripts | `script_create` `script_list` |
+| Assets | `asset_delete` `asset_import` `asset_list` |
+| Project | `project_set_design_resolution` |
+| Editor | `editor_info` |
+| Batch | `batch_run` |
+| MCP server | `mcp_restart` `mcp_status` |
+| Built-in | `bridge_status` `conventions` |
+
+<!-- tool-catalog:end -->
 
 Full parameter reference and the `node_set_property` path syntax: [mcp-server/README.md](./mcp-server/README.md).
 
@@ -129,8 +139,8 @@ scene / asset-db (Cocos Creator)
 
 ## Security
 
-- Both the MCP endpoint and the bridge listen on `127.0.0.1` only;
-- The bridge generates a random token per start; all `/op`, `/ops` requests require `Authorization: Bearer <token>`;
+- The MCP HTTP endpoint binds to `127.0.0.1` by default. Browser clients can use a loopback origin on the listening port. Set `COCOS_MCP_ALLOWED_ORIGINS` to allow additional trusted origins.
+- The internal bridge binds to `127.0.0.1`, rejects requests carrying a browser Origin, and requires its per-start Bearer token on `/health`, `/ops`, and `/op`.
 - Optional `COCOS_MCP_TOKEN` adds static auth to the MCP endpoint itself (401 when missing);
 - Message-channel operations enter the editor undo history.
 
@@ -138,7 +148,9 @@ scene / asset-db (Cocos Creator)
 
 ```bash
 npm install
-npm run build        # npx tsc: source/ -> dist/
+npm run build        # Compile the extension into dist/
+npm run docs:tools   # Rebuild and refresh both tool tables after changing the registry
+npm test             # Compile, check the tool tables, and run the regression tests
 ```
 
 - Changed `source/operations.ts`: the bridge hot-loads the latest dist per call — no extension reload needed;
