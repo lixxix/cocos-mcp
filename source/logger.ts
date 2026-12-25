@@ -21,7 +21,10 @@ function stringify(payload: any): string {
     if (payload === undefined) return '';
     if (typeof payload === 'string') return payload;
     try {
-        return JSON.stringify(payload, null, 2);
+        return JSON.stringify(payload, (key, value) => {
+            if (/^(?:token|authorization|cookie|password|secret|base64|pairingKey)$/i.test(key)) return '[omitted]';
+            return value;
+        }, 2);
     } catch (e) {
         return String(payload);
     }

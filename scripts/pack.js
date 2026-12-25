@@ -59,7 +59,7 @@ if (!args.has('--no-build')) {
 }
 
 // 2. 组装清单
-const items = ['package.json', 'package-lock.json', 'dist', 'mcp-server', 'static', 'i18n', 'scripts', 'README.md', 'README.en.md']
+const items = ['package.json', 'package-lock.json', 'dist', 'mcp-server', 'static', 'i18n', 'scripts', 'browser', 'examples', 'GUIDE.md', 'README.md', 'README.en.md']
     .filter((p) => existsSync(join(extRoot, p)));
 const missingMust = ['package.json', 'dist', 'mcp-server', 'static', 'i18n'].filter((p) => !items.includes(p));
 if (missingMust.length) fail(`缺少打包必需项：${missingMust.join('、')}`);
@@ -71,7 +71,7 @@ if (!args.has('--no-node-modules')) {
 }
 
 // 3. 复制到 stage：zip 根是单个 cocos-mcp/ 目录
-fse.removeSync(outDir);
+if (existsSync(stage)) throw new Error('Previous staging directory still exists: ' + stage);
 fse.ensureDirSync(stageExt);
 for (const item of items) {
     fse.copySync(join(extRoot, item), join(stageExt, item));

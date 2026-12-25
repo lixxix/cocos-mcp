@@ -1,5 +1,7 @@
 # cocos-mcp
 
+**Local 1.1.0 release for Creator 3.8.8.** See the [63 tool schemas](mcp-server/tools.json), [operations guide](GUIDE.md) and [browser examples](browser/README.md). Includes guarded edits, 3D tools, isolated local browser sessions and separate Web Mobile test and production builds.
+
 English | [简体中文](./README.md)
 
 A Cocos Creator 3.8 editor extension that turns the editor into an MCP (Model Context Protocol) service, so AI coding agents like ZCode / Claude Code can create nodes, attach components, bind `@property` references, save prefabs, import assets and capture the scene — **working in the editor like a human, instead of only generating code as text**.
@@ -14,43 +16,15 @@ The MCP protocol (JSON-RPC 2.0) is hand-written with zero third-party SDKs. Stre
 - **AI conventions injection**: one click writes the design guideline into the project root `AGENTS.md` (idempotent anchor merge, user content untouched); a matching `conventions` tool is exposed over MCP;
 - **Secure defaults**: both the MCP endpoint and the internal bridge listen on `127.0.0.1` only; the bridge uses a random port + random Bearer token; optional `COCOS_MCP_TOKEN` static auth.
 
-## Requirements
+## Requirements and installation
 
-- Cocos Creator **3.8.8+**
-- Node.js **>= 16** (runs the mcp-server child process, installs panel deps)
+This local release targets Windows and Cocos Creator 3.8.8. Editor and MCP server commands retain their Node.js 16 minimum. The optional browser driver runs in a separate process and needs Node.js 20+ and Chrome. The distribution includes panel dependencies and Playwright Core.
 
-## Install
+Extract the `cocos-mcp` directory into the project's `extensions` directory and enable it in Creator. See the [guide](GUIDE.md) and the [browser reference](browser/README.md).
 
-```bash
-# 1. Put it into your Creator project (git clone or download the zip)
-git clone https://github.com/<your-name>/cocos-mcp.git <your-project>/extensions/cocos-mcp
+## Local upgrades
 
-# 2. Install the panel runtime dependency (just fs-extra)
-cd <your-project>/extensions/cocos-mcp
-npm install --production
-```
-
-The compiled output `dist/` is committed, so **no npm run build is needed**. Open the project in Cocos Creator and enable cocos-mcp in "Developer → Extension Manager". (Without step 2 the main process still works, but the panel fails to load due to missing fs-extra.)
-
-## Self-Update
-
-The "Version & Update" section in the panel can check for new versions and update in one click. The update source is configured in the extension's `package.json` under the `update` field:
-
-```json
-"update": {
-    "repo": "owner/cocos-mcp",        // GitHub repo (owner/repo), empty = update check disabled
-    "branch": "main",                 // branch to update from
-    "subdir": "extensions/cocos-mcp"  // subdirectory of the extension inside the repo; "" if the repo root is the extension
-}
-```
-
-How it works:
-
-- **Check**: compares the local version against the branch's `package.json` on `raw.githubusercontent.com`; results are cached for 1 hour (checked automatically when the panel opens, or on demand via the button);
-- **One-click update**: downloads the branch zip → extracts with System32 bsdtar / PowerShell → verifies the version is not older → replaces the extension directory (the old directory is renamed to a sibling `.cocos-mcp.bak-<timestamp>`; if the directory is locked it falls back to in-place overwrite) → reloads the extension automatically;
-- MCP Server is stopped before the update; after it finishes, click "Start MCP" in the panel again.
-
-To release a new version: change code → bump `version` in `package.json` → `npm run pack:zip` (rebuilds first, then produces `release/cocos-mcp-v<version>.zip` containing a single `cocos-mcp/` folder with the compiled output and the production dependency closure — users just extract it into `<project>/extensions/`) → push to the configured branch. **The branch push is what drives auto-updates for existing users**; the zip can be attached to a GitHub Release for first-time manual installs.
+This distribution disables upstream self-updates. Extract a new copy outside the project. Run `node scripts/local-install.js <project> --check` from that copy to inspect the change set. Confirm the reviewed fingerprint when applying. Backups are kept under `build/mcp-backup` in the target project.
 
 ## Quick Start
 
@@ -85,26 +59,34 @@ Set `COCOS_MCP_TOKEN=<random-string>` before starting, then add to the client co
 
 - **MCP Server card**: start / stop / custom port, shows endpoint and pid; instances left over from an editor restart are reported as external;
 - **Write AGENTS.md**: idempotently writes `mcp-server/conventions.md` into the project root `AGENTS.md`;
-- **Version & Update**: shows current / latest version, highlights when an update is available, one-click update with automatic extension reload (see "Self-Update");
+- **Version & Update** displays the local release version and points to local upgrades.
 - **Reload Extension**: one-click reload after changing extension code.
 
 ## Tool Overview
 
 <!-- tool-catalog:start -->
 
-36 MCP tools, including 34 editor operations and 2 built-in tools.
+63 MCP tools, including 61 editor operations and 2 built-in tools.
 
 | Group | Tools |
 |---|---|
-| Scenes | `scene_capture` `scene_close` `scene_create` `scene_open` `scene_reopen` `scene_save` `scene_script_demo` `scene_script_info` `scene_status` `scene_tree` |
-| Nodes and components | `node_add_component` `node_bind_property` `node_create` `node_create_component_msg` `node_create_prefab` `node_debug` `node_delete` `node_list_components` `node_move` `node_move_engine` `node_remove_component` `node_set_property` `node_set_property_engine` |
-| Prefabs | `prefab_open` |
+| Scenes | `scene_capture` `scene_close` `scene_create` `scene_open` `scene_reopen` `scene_save` `scene_script_demo` `scene_script_info` `scene_status` `scene_tree` `scene_validate` |
+| Nodes and components | `node_add_component` `node_align` `node_bind_property` `node_create` `node_create_component_msg` `node_create_prefab` `node_debug` `node_delete` `node_get_bounds` `node_list_components` `node_move` `node_move_engine` `node_remove_component` `node_reparent` `node_set_property` `node_set_property_engine` `node_set_transform` `node_snap_ground` |
+| Prefabs | `prefab_inspect` `prefab_open` |
 | Scripts | `script_create` `script_list` |
-| Assets | `asset_delete` `asset_import` `asset_list` |
+| Assets | `asset_delete` `asset_import` `asset_inspect` `asset_list` |
 | Project | `project_set_design_resolution` |
 | Editor | `editor_info` |
 | Batch | `batch_run` |
 | MCP server | `mcp_restart` `mcp_status` |
+| 3D models | `model_inspect` |
+| Camera | `camera_frame_target` |
+| Animation | `animation_preview` |
+| Materials | `material_inspect` |
+| Browser sessions | `preview_capture` `preview_input` `preview_inspect` `preview_metrics` `preview_start` `preview_stop` `preview_tree` `preview_wait` |
+| Project adapter | `debug_action` `debug_capabilities` `debug_query` |
+| Logs | `console_logs` |
+| Web Mobile builds | `build_status` `build_verify` `build_web_mobile` |
 | Built-in | `bridge_status` `conventions` |
 
 <!-- tool-catalog:end -->

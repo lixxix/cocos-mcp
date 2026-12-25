@@ -31,6 +31,7 @@ import { stopMcpServer } from './mcp-process';
  */
 
 interface UpdateConfig {
+    channel?: string;
     /** GitHub 仓库，"owner/repo"，空 = 未配置 */
     repo?: string;
     /** 分支名，默认 main */
@@ -40,6 +41,7 @@ interface UpdateConfig {
 }
 
 export interface UpdateCheckResult {
+    localOnly?: boolean;
     ok: boolean;
     current: string;
     latest?: string;
@@ -180,6 +182,7 @@ const CHECK_CACHE_TTL_MS = 60 * 60 * 1000;
 export async function checkForUpdate(opts?: { force?: boolean }): Promise<UpdateCheckResult> {
     const current = String((packageJSON as any).version || '0.0.0');
     const cfg = updateConfig();
+    if (cfg.channel === 'local') return {ok:true,hasUpdate:false,current,localOnly:true};
     const repo = String(cfg.repo || '').trim();
     if (!repo || repo.indexOf('/') < 0) {
         return {
@@ -311,6 +314,7 @@ function extractZip(zipFile: string, destDir: string): Promise<void> {
  */
 export async function applyUpdate(): Promise<UpdateApplyResult> {
     const from = String((packageJSON as any).version || '');
+    if (updateConfig().channel === 'local') return {ok:false,from,error:'本地定制版已隔离上游更新。请使用经核验的本地插件包。'};
     try {
         const check = await checkForUpdate({ force: true });
         if (!check.ok || !check.latest) {

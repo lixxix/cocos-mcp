@@ -1,9 +1,18 @@
 // @ts-ignore
 import packageJSON from '../package.json';
-import { copyFile, mkdir, readFile, readdir, stat, writeFile } from 'fs/promises';
+import { copyFile, mkdir, readFile, readdir, stat, lstat } from 'fs/promises';
 import { basename, dirname, extname, join, resolve } from 'path';
 import { JsonSchema, OperationInfo } from './types';
+import { sceneValidate, nodeReparent, expectSchema, expectations, reparentPlan } from './scene-checks';
+import { assetInspect, prefabInspect, inspectAsset, subAssetsOf, sceneMethod } from './inspection';
+import {managedBatch,preflight,mutates,checkedProperty,snapshotProperty} from './batch-safety';
 import { MAIN_BUILD } from './build-info';
+import { protectOperations } from './creator388';
+import { scheduleReload } from './reload';
+import { threeOps, sceneCapture3D } from './three-ops';
+import { previewOps } from './preview-ops';
+import { buildOps } from './build-ops';
+import { location, parentTarget, withManagedNode, safePath, verifyDisk, nestedPrefab, unwrap } from './assembly';
 import { saveExistingAsset, withAssetRollback, withAssetWrite } from './asset-overwrite';
 import { mcpServerStatus, startMcpServer, stopMcpServer } from './mcp-process';
 
@@ -25,6 +34,8 @@ import { mcpServerStatus, startMcpServer, stopMcpServer } from './mcp-process';
 
 const SCENE = 'scene';
 const ASSET_DB = 'asset-db';
+const retryOnly=Symbol('only-verify-previous-write');
+const inspectOnly=Symbol('only-plan-write');
 
 export interface OperationDefinition {
     /** 操作名，形如 scene.tree */
@@ -73,7 +84,24 @@ function projectRoot(): string {
 
 /** db://assets/... 路径转磁盘绝对路径 */
 function dbUrlToAbs(dbUrl: string): string {
+    if (!/^db:\/\/assets(?:\/|$)/.test(dbUrl) || /[\\\0:]/.test(dbUrl.slice('db://'.length)) ||
+        dbUrl.split('/').some(part=>part==='..'||part==='.'||part.trim()==='..')) throw new Error('路径必须位于 db://assets');
     return join(projectRoot(), dbUrl.replace(/^db:\/\//, ''));
+}
+
+async function checkImportDestination(file:string) {
+    let cursor=file;
+    const stop=resolve(projectRoot());
+    while(!isSamePath(cursor,stop)) {
+        const meta=await lstat(cursor).catch(err=>{
+            if(err.code!=='ENOENT') throw err;
+            return null;
+        });
+        if(meta?.isSymbolicLink())throw new Error('目标不能经过链接：'+cursor);
+        const up=dirname(cursor);
+        if(up===cursor)throw new Error('资源目标越界');
+        cursor=up;
+    }
 }
 
 /** 同一磁盘路径判定（Windows 下大小写与分隔符不敏感） */
@@ -169,14 +197,14 @@ async function resolveComponentCandidates(component: string): Promise<string[]> 
  */
 function matchExistingComponent(comps: any[], candidates: string[]): any | null {
     if (!comps || !comps.length || !candidates || !candidates.length) return null;
-    return (
-        comps.find((comp: any) => {
+    const matches = comps.filter((comp: any) => {
             const type = String(comp?.type || '');
             const name = String(comp?.name || '');
             const uuid = String(comp?.uuid || '');
             return candidates.some((c) => c === type || c === name || c === uuid);
-        }) || null
-    );
+        });
+    if(matches.length>1)throw Object.assign(new Error('多个组件匹配，请使用组件实例 UUID'),{data:{candidates:matches}});
+    return matches[0] || null;
 }
 
 /** 把 query-node-tree 返回的节点树转成可读文本 */
@@ -353,15 +381,28 @@ const sceneTree: OperationDefinition = {
     name: 'scene.tree',
     title: '场景节点树',
     description: '读取当前场景的完整节点树（节点名 / uuid / 组件 / 坐标）',
-    params: {},
-    schema: noParams(),
-    async run() {
+    params: { root:'子树根 UUID', depth:'最大深度', limit:'最大节点数', structured:'同时返回结构化列表' },
+    schema: {type:'object',additionalProperties:false,properties:{
+        root:{type:'string'},depth:{type:'integer',minimum:0},limit:{type:'integer',minimum:1},structured:{type:'boolean'}
+    }},
+    async run(params) {
         const tree = await Editor.Message.request(SCENE, 'query-node-tree');
+        const root = params.root ? findNodeInTree(tree, params.root) : tree;
+        if(!root && params.root) throw new Error('找不到子树：'+params.root);
+        let n=0;
+        const crop=(node:any,d:number):any=>{
+            if(!node || d>params.depth || n>=params.limit) return null;
+            n++;
+            return {...node,children:(node.children||[]).map((child:any)=>crop(child,d+1)).filter(Boolean)};
+        };
+        const partial=crop(root,0);
         return {
             sceneName: dumpValue<string>(tree?.name, '(未命名场景)'),
             sceneUuid: dumpValue<string>(tree?.uuid, ''),
             nodeCount: Math.max(0, countNodes(tree) - 1),
-            tree: formatNodeTree(tree),
+            tree: formatNodeTree(partial),
+            truncated: n<countNodes(root),
+            ...(params.structured ? {nodes:collectNodes(partial,params.root?unwrap(location(tree,params.root)?.parent?.uuid)||null:null)} : {}),
         };
     },
 };
@@ -420,10 +461,12 @@ async function resolvePrefabAsset(builtin: string, prefab: string): Promise<{ uu
 const nodeCreate: OperationDefinition = {
     name: 'node.create',
     title: '创建节点',
-    description: '通过 scene/create-node 创建节点，走编辑器 undo 体系。三种用法：1) 默认建空节点（编辑器自动附加 cc.UITransform，勿重复 addComponent）；2) builtin=内置模板短名，映射到 db://internal/default_prefab/<短名>.prefab，一步实例化完整模板（含子节点与默认资源引用）；常用模板都带子目录前缀——UI 用 ui/Button、ui/Label、ui/Sprite、ui/Canvas、ui/Layout、ui/ScrollView 等（要求场景已有 Canvas），3D 用 3d/Cube、3d/Sphere，灯光用 light/Point Light；裸短名 Button、Label、Sprite 不存在，会报「找不到 prefab 资产」；全量列表用 asset_list(pattern="db://internal/default_prefab/**/*.prefab") 查询；3) prefab=任意预制体（db:// url 或 uuid），把已有 prefab 实例化进场景。注意：parent 必须是真实节点 uuid（不解析路径），引用无效时节点会被静默建到场景根（不报错），批量搭建后建议审计场景根是否出现孤儿节点。模板模式返回值含 nodes:[{name,uuid,parent,components}] 结构化子树（父在前、components 是类型名），batch.run 里用 "$N.nodes[i].uuid" 引用子节点，无需解析 subtree 文本',
+    description: '通过 scene/create-node 创建节点，走编辑器 undo 体系。三种用法：1) 默认建空节点（mode=2d 保证含 UITransform、3d 保证不含，auto 跟随编辑器）；2) builtin=内置模板短名，映射到 db://internal/default_prefab/<短名>.prefab，一步实例化完整模板（含子节点与默认资源引用）；常用模板都带子目录前缀——UI 用 ui/Button、ui/Label、ui/Sprite、ui/Canvas、ui/Layout、ui/ScrollView 等（要求场景已有 Canvas），3D 用 3d/Cube、3d/Sphere，灯光用 light/Point Light；裸短名 Button、Label、Sprite 不存在，会报「找不到 prefab 资产」；全量列表用 asset_list(pattern="db://internal/default_prefab/**/*.prefab") 查询；3) prefab=任意预制体（db:// url 或 uuid），把已有 prefab 实例化进场景。注意：parent=节点 UUID、@root（默认）或 @selection，目标无效时拒绝。写后回读实际父级；key 可在同一文档重复装配。模板模式返回值含 nodes:[{name,uuid,parent,components}] 结构化子树（父在前、components 是类型名），batch.run 里用 "$N.nodes[i].uuid" 引用子节点，无需解析 subtree 文本',
     params: {
         name: '节点名，缺省时空节点用 MCP_Node、模板模式用模板名（并按父节点生成不重名名字）',
-        parent: '父节点 uuid（不支持路径，无效时静默建到场景根）；留空则建在场景根下；填 @selection 则建在当前选中节点下',
+        parent: '父节点 UUID、@root（默认）或 @selection',
+        key: '文档内稳定标识，可重复运行，冲突时停止',
+        mode: '空节点自动、2d 或 3d 模式',
         builtin: '内置模板短名，映射到 db://internal/default_prefab/<builtin>.prefab；常用模板都带子目录前缀：ui/Button、ui/Label、ui/Sprite、ui/Canvas、ui/Layout、ui/ScrollView、3d/Cube、3d/Sphere、light/Point Light；裸短名 Button、Label、Sprite 不存在（须写 ui/Button 等）；与 prefab 二选一；全集用 asset_list(pattern="db://internal/default_prefab/**/*.prefab") 查',
         prefab: '任意 prefab 资产（db:// url 或 uuid），实例化进场景，与 builtin 二选一',
     },
@@ -433,8 +476,10 @@ const nodeCreate: OperationDefinition = {
             name: { type: 'string', description: '节点名' },
             parent: {
                 type: 'string',
-                description: '父节点 uuid（不支持路径，无效时静默建到场景根）；留空则建在场景根下；填 @selection 则建在当前选中节点下',
+                description: '父节点 UUID、@root（默认）或 @selection。无效时停止。',
             },
+            key: { type:'string',minLength:1,maxLength:160 },
+            mode: { type:'string', enum:['auto','2d','3d'], description:'空节点明确设置 UITransform 的有无；模板保持自身组件。' },
             builtin: {
                 type: 'string',
                 description: '内置模板短名，映射到 db://internal/default_prefab/<builtin>.prefab，常用模板都带子目录前缀：ui/Button、ui/Label、ui/Sprite、ui/Canvas、ui/Layout、3d/Cube、light/Point Light；裸短名 Button、Label、Sprite 不存在（须写 ui/Button 等）；与 prefab 二选一',
@@ -450,27 +495,21 @@ const nodeCreate: OperationDefinition = {
         const builtin = pickString(params, 'builtin', '').trim();
         const prefab = pickString(params, 'prefab', '').trim();
         const rawParent = pickString(params, 'parent', '').trim();
-        let parent = '';
-        let parentSource = 'scene-root';
-
-        if (rawParent === '@selection') {
-            const selected = getSelectedNodeUuids();
-            if (!selected.length) {
-                throw new Error('parent 指定为 @selection，但当前没有选中任何节点');
-            }
-            parent = selected[0];
-            parentSource = 'selection';
-        } else if (rawParent) {
-            parent = rawParent;
-            parentSource = 'params';
-        }
-
         const template = await resolvePrefabAsset(builtin, prefab);
+        const mode = params.mode ?? 'auto';
+        if (!['auto','2d','3d'].includes(mode)) throw new Error('mode 必须为 auto、2d 或 3d');
+        const initial = await Editor.Message.request(SCENE,'query-node-tree');
+        const documentId = unwrap(initial?.uuid);
+        return withManagedNode(Editor.Project?.path || '',documentId,params.key, async (existing,save)=>{
+        if((params as any)[retryOnly]&&!existing)throw new Error('重试时未找到上次装配的节点标识');
+        const before = params.key ? await Editor.Message.request(SCENE,'query-node-tree') : initial;
+        if(unwrap(before?.uuid)!==documentId) throw new Error('等待节点写入期间文档已切换');
+        const {parent,parentSource,node:parentNode}=parentTarget(before,rawParent,getSelectedNodeUuids);
 
         const rawName = pickString(params, 'name', '');
         let name = rawName || (template ? template.name : '') || 'MCP_Node';
         // 与编辑器菜单一致：模板模式下按父节点生成不重名的名字
-        if (template && !rawName && parent) {
+        if (template && !rawName && parent && !params.key) {
             try {
                 const available = await Editor.Message.request(SCENE, 'generate-available-name', name, parent);
                 if (typeof available === 'string' && available) name = available;
@@ -479,8 +518,12 @@ const nodeCreate: OperationDefinition = {
             }
         }
 
-        const options: any = { name };
-        if (parent) options.parent = parent;
+        const signature=JSON.stringify([parent,name,mode,template?.uuid||'']);
+        if (existing && existing.signature!==signature) throw new Error('稳定标识已关联不同参数，拒绝重用');
+        if (params.key && !existing && (parentNode.children||[]).some((c:any)=>unwrap(c.name)===name))
+            throw new Error('已存在同名节点且无法确认归属，拒绝重复创建：'+name);
+        const options: any = { name, parent };
+        if (mode!=='auto') options.autoAdaptToCreate=false;
         if (template) {
             options.assetUuid = template.uuid;
             options.snapshot = true;
@@ -490,9 +533,9 @@ const nodeCreate: OperationDefinition = {
             }
         }
 
-        let uuid = '';
+        let uuid = existing?.uuid || '';
         try {
-            uuid = await Editor.Message.request(SCENE, 'create-node', options);
+            if(!uuid) uuid = await Editor.Message.request(SCENE, 'create-node', options);
         } catch (e: any) {
             const hint = options.canvasRequired
                 ? '；ui/* 模板要求场景先有 Canvas，可先 node_create(builtin="Canvas")'
@@ -500,12 +543,34 @@ const nodeCreate: OperationDefinition = {
             throw new Error(`create-node 失败: ${e?.message || e}${hint}`);
         }
 
-        // 一次 query-node-tree 同时回读组件列表（空节点模式的 cc.UITransform 提示）与模板子树
-        const tree: any = await Editor.Message.request(SCENE, 'query-node-tree');
-        const found = findNodeInTree(tree, uuid);
-        const comps = readNodeComponents(found);
+        if(!uuid) throw new Error('创建未返回节点标识，请核对场景后重试');
+        const confirm=async()=>{
+            const tree=await Editor.Message.request(SCENE,'query-node-tree');
+            const hit=location(tree,uuid);
+            if(!hit || unwrap(tree?.uuid)!==documentId || unwrap(hit.parent?.uuid)!==parent ||
+                (params.key && unwrap(hit.node.name)!==name)) {
+                throw Object.assign(new Error('节点、实际父级或文档与请求不符，请核对场景'),{
+                    data:{uuid,expectedParent:parent,actualParent:unwrap(hit?.parent?.uuid)||null,verified:false}
+                });
+            }
+            return hit.node;
+        };
+        let found=await confirm();
+        let comps=readNodeComponents(found);
+        const ui=comps.find(c=>c.type==='cc.UITransform');
+        if (!template && mode!=='auto' && !!ui!==(mode==='2d')) {
+            if(existing) throw new Error('托管节点组件已被修改，拒绝重用');
+            if(ui) await Editor.Message.request(SCENE,'remove-component',{uuid:ui.uuid});
+            else await Editor.Message.request(SCENE,'create-component',{uuid,component:'cc.UITransform'});
+            found=await confirm();
+            comps=readNodeComponents(found);
+            if(comps.some(c=>c.type==='cc.UITransform')!==(mode==='2d'))
+                throw Object.assign(new Error('节点已创建但模式校验失败'),{data:{uuid,mode,verified:false}});
+        }
         const hasUITransform = comps.some((c: any) => c.type === 'cc.UITransform');
-        const result: any = { uuid, name, parent: parent || null, parentSource, components: comps, hasUITransform };
+        if(!existing && save) await save({uuid,signature});
+        const result: any = { uuid, name:unwrap(found.name)||name, parent, actualParent:parent,
+            reused:!!existing, verified:true,parentSource,components:comps,hasUITransform };
         if (template) {
             result.source = builtin ? 'builtin-template' : 'prefab';
             result.template = template.url;
@@ -516,6 +581,7 @@ const nodeCreate: OperationDefinition = {
             result.nodes = collectNodes(found, parent || null);
         }
         return result;
+        });
     },
 };
 
@@ -673,6 +739,7 @@ const nodeSetProperty: OperationDefinition = {
         value: '属性值（纯 JSON）',
         type: '可选。dump 类型名（cc.Vec3/cc.Size/cc.Color/cc.Label/cc.Node…），不传时按 value 形状自动识别',
         dump: '可选。完整 dump 对象；传入后忽略 value/type，用于兜底特殊格式',
+        verify:'即使编辑器确认写入也强制回读',
     },
     schema: {
         type: 'object',
@@ -682,6 +749,7 @@ const nodeSetProperty: OperationDefinition = {
             value: { description: '属性值' },
             type: { type: 'string', description: 'dump 类型名（可选）' },
             dump: { type: 'object', description: '完整 dump 对象（可选，兜底用）' },
+            verify: {type:'boolean'},
         },
         required: ['path'],
         additionalProperties: false,
@@ -698,7 +766,7 @@ const nodeSetProperty: OperationDefinition = {
             throw new Error('没有指定节点，也没有选中任何节点');
         }
         const path = pickString(params, 'path', '').trim();
-        if (!path) {
+        if (!safePath(path)) {
             throw new Error('必须指定 path，如 position 或 components.0.string');
         }
 
@@ -718,7 +786,8 @@ const nodeSetProperty: OperationDefinition = {
         const tree = await Editor.Message.request(SCENE, 'query-node-tree');
         if (!findNodeInTree(tree, uuid)) throw new Error(`在当前场景中找不到节点 uuid：${uuid}`);
         const accepted = await submitProperty({ uuid, path, dump });
-        const verify = !accepted || /^(?:components|__comps__)\.\d+\.contentSize(?:\.|$)/.test(path);
+        const verify = params.verify===true || !accepted ||
+            /^(?:components|__comps__)\.\d+\.(?:contentSize|fov|near|far|orthoHeight|clearColor|illuminance|luminousFlux|luminance|color|intensity|enabled)(?:\.|$)/.test(path);
         if (verify) await verifyPropertyWrite(uuid, path, dump.value);
         return { uuid, source, path, dump, applied: true, verified: verify };
     },
@@ -806,7 +875,7 @@ interface ComponentClassIndex {
 
 async function queryComponentClassIndex(): Promise<ComponentClassIndex> {
     const list: any[] = await Editor.Message.request(SCENE, 'query-components');
-    const byCid: { [cid: string]: string } = {};
+    const byCid: { [cid: string]: string } = Object.create(null);
     const names = new Set<string>();
     for (const item of list || []) {
         if (item && item.cid) byCid[String(item.cid)] = String(item.name || '');
@@ -840,6 +909,8 @@ function matchComponent(
 ): { index: number; comp: any; candidates: number } | null {
     const s = String(spec ?? '').trim();
     if (!s) return null;
+    const byUuid = comps.findIndex(comp=>comp?.uuid===s);
+    if (byUuid>=0) return {index:byUuid,comp:comps[byUuid],candidates:1};
     if (/^\d+$/.test(s)) {
         const index = parseInt(s, 10);
         return comps[index] ? { index, comp: comps[index], candidates: 1 } : null;
@@ -852,11 +923,14 @@ function matchComponent(
         if (
             comp?.uuid === s ||
             comp?.type === s ||
-            sameComponentName(String(typeName || ''), s) ||
+            sameComponentName(String(typeName || ''), classIndex.byCid[s] || s) ||
             sameComponentName(String(comp?.name || ''), s)
         ) {
             hits.push({ index, comp });
         }
+    });
+    if(hits.length>1)throw Object.assign(new Error('多个组件匹配「'+s+'」，请改传实例 UUID 或索引'),{
+        data:{candidates:hits.map(({index,comp})=>({index,uuid:comp.uuid,type:comp.type}))}
     });
     return hits.length ? { index: hits[0].index, comp: hits[0].comp, candidates: hits.length } : null;
 }
@@ -892,12 +966,14 @@ function resolveNodeRef(tree: any, spec: string): { ref: TreeNodeRef; how: strin
     collectTreeNodes(tree, '', all);
     const exact = all.find((item) => item.uuid === s);
     if (exact) return { ref: exact, how: 'uuid', candidates: 1 };
-    const byPath = all.find((item) => item.path === s);
-    if (byPath) return { ref: byPath, how: 'path', candidates: 1 };
+    const byPath = all.filter((item) => item.path === s);
     const bySuffix = all.filter((item) => item.path.endsWith(`/${s}`));
-    if (bySuffix.length) return { ref: bySuffix[0], how: 'path-suffix', candidates: bySuffix.length };
     const byName = all.filter((item) => item.name === s);
-    if (byName.length) return { ref: byName[0], how: 'name', candidates: byName.length };
+    const hits=byPath.length?byPath:bySuffix.length?bySuffix:byName;
+    if(hits.length>1) throw Object.assign(new Error('节点路径不唯一：'+s+'，请指定 UUID'),{
+        data:{candidates:hits.map(({uuid,path})=>({uuid,path}))}
+    });
+    if (hits.length) return {ref:hits[0],how:byPath.length?'path':bySuffix.length?'path-suffix':'name',candidates:1};
     return null;
 }
 
@@ -907,7 +983,7 @@ async function resolveAssetTarget(
     explicitType: string
 ): Promise<{ dumpType: string; valueUuid: string | null; desc: string }> {
     const assets: any[] = await Editor.Message.request(ASSET_DB, 'query-assets', { pattern: url });
-    const hit = (assets || []).find((asset: any) => asset.url === url) || (assets || [])[0];
+    const hit = (assets || []).find((asset: any) => asset.url === url);
     if (!hit || !hit.uuid) {
         throw new Error(`找不到资产: ${url}（贴图引用要写到子资产，如 db://assets/.../xx.png/spriteFrame）`);
     }
@@ -985,12 +1061,13 @@ const nodeBindProperty: OperationDefinition = {
         '绑定后自动回读场景实际引用验证，不一致会报错。',
     params: {
         uuid: '属性所在节点：uuid 或节点路径，留空用当前选中节点',
-        component: '组件定位：索引数字 / 类名（cc.Label、ItemBadge）/ cid',
+        component: '组件定位：索引数字 / 类名（cc.Label、ItemBadge）/ CID / 组件实例 UUID，歧义时拒绝',
         property: '属性名，如 badge、tipLabel、spriteFrame',
         target: '绑定目标：{node,component} 组件引用 | {node} 节点引用 | {asset:"db://…"} 资产 | uuid 字符串 | null 解绑',
         type: '可选。dump 类型名（默认自动推断：组件→类名、节点→cc.Node、资产→资源类型）',
         path: '可选。原始属性路径（如 __comps__.1.badge），传了就跳过 component/property 拼装',
         bindings: '批量绑定数组，每项 {uuid,component,property,target[,type]}，与单条参数二选一；多条全部生效并逐条回读验证',
+        verify:'为 true 时，未能回读同样报错',
     },
     schema: {
         type: 'object',
@@ -1009,6 +1086,7 @@ const nodeBindProperty: OperationDefinition = {
                 description: '批量绑定：每项 {uuid, component, property, target[, type]}，与单条参数二选一；多条全部生效并逐条回读验证',
                 items: { type: 'object' },
             },
+            verify:{type:'boolean'},
         },
         additionalProperties: false,
     },
@@ -1023,6 +1101,9 @@ const nodeBindProperty: OperationDefinition = {
         const items: any[] = [];
         const plans: any[] = [];
         for (const spec of specs) {
+            if(!spec || !Object.prototype.hasOwnProperty.call(spec,'target') || spec.target===undefined)
+                throw new Error('缺少绑定目标 target；解绑请显式传 null');
+            if('uuid' in spec && typeof spec.uuid!=='string')throw new Error('uuid 必须为字符串');
             // 1) 属性所在节点
             const nodeSpec = pickString(spec, 'uuid', '').trim();
             let nodeHit: { ref: TreeNodeRef; how: string; candidates: number } | null = null;
@@ -1067,9 +1148,11 @@ const nodeBindProperty: OperationDefinition = {
                 if (m) {
                     verifyIndex = m[1];
                     verifyProp = m[2];
-                }
+                } else verifyProp=path;
             }
 
+            if(!safePath(path)) throw new Error('无效绑定路径：'+path);
+            if(verifyIndex && !readNodeComponents(nodeHit.ref.node)[Number(verifyIndex)]) throw new Error('绑定组件索引不存在');
             // 3) 目标 → dump
             const targetInfo = await resolveBindTarget(
                 tree,
@@ -1100,10 +1183,15 @@ const nodeBindProperty: OperationDefinition = {
             });
         }
 
+        if((params as any)[inspectOnly])return {planned:items.length};
         // 4) 逐条提交：scene/set-property 每次只应用一条（变参形式第 2+ 条会被编辑器忽略，导致
         //    旧实现「bindings 多条只有第一条生效」），所以这里一次一条；代价是 N 条 undo 记录。
-        for (const item of items) {
-            await submitProperty(item);
+        for (let i=0;!(params as any)[retryOnly] && i<items.length;i++) {
+            try {await submitProperty(items[i]);}
+            catch(e) {
+                throw Object.assign(new Error('绑定提交中断：'+String(e)),{data:{submitted:items.slice(0,i),
+                    failedIndex:i,notExecuted:items.slice(i+1),outcome:'unconfirmed'}});
+            }
         }
 
         // 5) 回读验证（场景脚本通道；场景进程还没加载新方法时降级为 unavailable，不阻塞绑定本身）
@@ -1112,17 +1200,17 @@ const nodeBindProperty: OperationDefinition = {
             let verified: any = 'skipped';
             let actual: any = null;
             let note = '';
-            if (plan.verifyIndex !== '' && plan.verifyProp) {
+            if (plan.verifyProp) {
                 try {
                     const r: any = await Editor.Message.request(SCENE, 'execute-scene-script', {
                         name: packageJSON.name,
                         method: 'readComponentProperty',
-                        args: [plan.uuid, plan.verifyIndex, plan.verifyProp],
+                        args: [plan.uuid, plan.verifyIndex||'node', plan.verifyProp],
                     });
                     if (r && r.ok === true) {
                         actual = r.ref ?? null;
                         const actualUuid = actual && actual.uuid ? actual.uuid : null;
-                        verified = actualUuid === plan.expectedUuid;
+                        verified = plan.expectedUuid===null ? actual===null : actualUuid===plan.expectedUuid;
                     } else {
                         verified = 'unavailable';
                         note = (r && r.error)
@@ -1151,19 +1239,19 @@ const nodeBindProperty: OperationDefinition = {
             });
         }
 
-        const mismatched = results.filter((item) => item.verified === false);
+        const mismatched = results.filter((item) => item.verified === false || (params.verify===true && item.verified!==true));
         if (mismatched.length) {
             const lines = mismatched.map((item: any) =>
                 `${item.nodePath} ${item.path} → 期望 ${item.expectedUuid ?? 'null'}，实际 ${
                     item.actual && item.actual.uuid ? item.actual.uuid : JSON.stringify(item.actual)
                 }`
             );
-            throw new Error(`绑定已提交但回读不一致（可能没有真正生效，可 Ctrl+Z 撤销后重试）：\n${lines.join('\n')}`);
+            throw Object.assign(new Error(`绑定已提交但回读未通过：\n${lines.join('\n')}`),{data:{submitted:items,results}});
         }
 
         return {
-            applied: items.length,
-            submitted: items,
+            applied: (params as any)[retryOnly]?0:items.length,
+            submitted: (params as any)[retryOnly]?[]:items,
             verifiedCount: results.filter((item) => item.verified === true).length,
             results,
         };
@@ -1190,6 +1278,9 @@ async function overwritePrefab(nodeUuid: string, assetUuid: string, file: string
         !Number.isInteger(rootIndex) || serialized[rootIndex]?.__type__ !== 'cc.Node') {
         throw new Error('场景进程未提供完整的 cc.Prefab 序列化数据，原预制体未修改');
     }
+    let oldDoc:any;
+    try {oldDoc=JSON.parse(original.toString('utf8').replace(/^\uFEFF/,''));} catch { /* non-JSON legacy snapshots */ }
+    if(nestedPrefab(serialized)||nestedPrefab(oldDoc)) throw new Error('检测到嵌套 Prefab 或实例覆盖，无法证明无损，请先另存为新的 .prefab');
     const next = Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(serialized, null, 2));
     await withAssetRollback(file, assetUuid, original, next, async () => {
         if (before.root && before.assetUuid === assetUuid) {
@@ -1263,6 +1354,8 @@ const nodeCreatePrefab: OperationDefinition = {
         if (!url.endsWith('.prefab')) {
             url = `${url}.prefab`;
         }
+        await checkImportDestination(dbUrlToAbs(url));
+        if(/\.(?:glb|gltf|fbx)\//i.test(url)) throw new Error('不能直接覆盖模型内嵌预制体，请保存为独立 .prefab');
 
         // 逐级确保父目录存在（create-asset 的 source 传 null 即创建目录）
         const folderSegments = url.slice('db://assets/'.length).split('/').slice(0, -1);
@@ -1296,7 +1389,8 @@ const nodeCreatePrefab: OperationDefinition = {
                 prefabUuid = await Editor.Message.request(SCENE, 'create-prefab', nodeUuid, url);
                 if (!prefabUuid) throw new Error(`create-prefab 没有返回资源 uuid: ${url}`);
             }
-            return { node: nodeUuid, nodeName, url, prefabUuid, createdFolders, source };
+            return { node: nodeUuid, nodeName, url, prefabUuid, createdFolders, source,
+                action:existing?'overwrite':'create',preservedUuid:existing?existing.uuid===prefabUuid:null };
         });
     },
 };
@@ -1373,14 +1467,21 @@ const sceneSave: OperationDefinition = {
     description:
         '通过 scene/save-scene 保存当前场景，返回保存结果。' +
         '预制体编辑模式下会直接报错拒绝（该模式下保存是盲的：query-dirty 恒 false、save-scene 返回 null，还可能堵在「是否保存」对话框上），请先人工保存/关闭预制体页签',
-    params: {},
-    schema: noParams(),
-    async run() {
+    params: {verify:'保存后读取磁盘文件验证持久化',expect:expectSchema.description},
+    schema: {type:'object',properties:{verify:{type:'boolean'},expect:expectSchema},additionalProperties:false},
+    async run(params) {
+        const expect=expectations(params.expect);
+        const verify=params.verify===true || !!expect.length;
         // 预制体编辑模式下保存是盲的：query-dirty 恒 false、save-scene 返回 null，
         // 还可能被「是否保存」对话框堵住（2026-10 建 rps.scene 时实测堵了 24 秒直到人工取消），直接拒绝
         const mode = await detectPrefabMode();
         if (mode.inPrefabMode) {
             throw prefabModeBlockedError(mode.prefabName, '保存当前场景');
+        }
+        const tree=verify?await Editor.Message.request(SCENE,'query-node-tree'):null;
+        if(verify) {
+            const result=await sceneValidate.run({expect});
+            if(!result.verified || result.sceneUuid!==unwrap(tree?.uuid)) throw Object.assign(new Error('保存前场景检查未通过'),{data:result});
         }
         const dirtyBefore = await Editor.Message.request(SCENE, 'query-dirty');
         // 注意：3.8.8 的 save-scene 返回的是场景 uuid，不是 db:// 路径
@@ -1394,7 +1495,17 @@ const sceneSave: OperationDefinition = {
                 url = null;
             }
         }
-        return { dirtyBefore, dirtyAfter, sceneUuid: sceneUuid || null, url: url || null };
+        const receipt={ dirtyBefore,dirtyAfter,sceneUuid:sceneUuid||null,url:url||null };
+        if(!verify) return receipt;
+        if(!sceneUuid || sceneUuid!==unwrap(tree?.uuid) || dirtyAfter || !url)
+            throw Object.assign(new Error('保存后未能确认文档、路径与未保存状态'),{data:{...receipt,verified:false}});
+        try {
+            const disk=await verifyDisk(url.startsWith('db://')?dbUrlToAbs(url):url,sceneUuid,tree,expect,
+                id=>sceneMethod('inspectPrefabInstance',id));
+            return {...receipt,disk,verified:true};
+        } catch(err:any){
+            throw Object.assign(new Error('已保存，校验失败：'+err.message),{data:{...receipt,disk:err.data,verified:false}});
+        }
     },
 };
 
@@ -1486,6 +1597,8 @@ const assetImport: OperationDefinition = {
         src: '磁盘源路径（文件或目录，绝对路径或相对项目根）；省略 = 纯刷新模式（dbPath 处文件已就位）',
         dbPath: '目标 db://assets/...，目录或精确文件路径',
         waitTimeout: '轮询导入结果超时（毫秒），默认 15000',
+        inspect:'检查脚本注册、子资产和可用阶段',
+        probe:'在独立临时实例验证 Prefab 可用性',
     },
     schema: {
         type: 'object',
@@ -1493,6 +1606,7 @@ const assetImport: OperationDefinition = {
             src: { type: 'string', description: '磁盘源路径（文件或目录）；省略 = 纯刷新模式' },
             dbPath: { type: 'string', description: '目标 db://assets/...' },
             waitTimeout: { type: 'number', description: '轮询超时毫秒，默认 15000' },
+            inspect:{type:'boolean'},probe:{type:'boolean'},
         },
         required: ['dbPath'],
         additionalProperties: false,
@@ -1502,6 +1616,8 @@ const assetImport: OperationDefinition = {
         let dbPath = pickString(params, 'dbPath', '').trim();
         const waitTimeout = pickNumber(params, 'waitTimeout', 15000) || 15000;
         if (!dbPath.startsWith('db://assets/')) throw new Error(`dbPath 必须在 db://assets/ 下: ${dbPath}`);
+        if (/\.meta\/?$/i.test(dbPath)) throw new Error('目标不能为 .meta 文件');
+        await checkImportDestination(dbUrlToAbs(dbPath));
 
         // 纯刷新模式：不复制，只对已就位的文件触发 asset-db 导入
         const pureRefresh = !src;
@@ -1529,6 +1645,7 @@ const assetImport: OperationDefinition = {
                     const lower = entry.name.toLowerCase();
                     // 跳过点文件与 Cocos 的 xxx.ts.meta（编辑器自生成，导入它只会白等超时/带入旧 uuid）
                     if (lower.startsWith('.') || lower.endsWith('.meta')) continue;
+                    if(entry.isSymbolicLink())throw new Error('导入目录中不可包含链接：'+entry.name);
                     const from = join(dir, entry.name);
                     const childRel = rel ? `${rel}/${entry.name}` : entry.name;
                     if (entry.isDirectory()) {
@@ -1550,6 +1667,7 @@ const assetImport: OperationDefinition = {
         if (!items.length) throw new Error(`源目录里没有可复制的文件: ${srcAbs}`);
 
         // 复制到磁盘（源与目标同路径 = 文件已就位，跳过复制只触发导入）
+        if(!pureRefresh)for(const item of items)await checkImportDestination(item.toAbs);
         for (const item of items) {
             if (isSamePath(item.from, item.toAbs)) continue;
             await mkdir(dirname(item.toAbs), { recursive: true });
@@ -1582,28 +1700,28 @@ const assetImport: OperationDefinition = {
             let assetInfo: any = null;
             while (Date.now() < deadline) {
                 assetInfo = await (Editor.Message.request as any)(ASSET_DB, 'query-asset-info', item.dbUrl);
-                if (assetInfo) break;
+                if (assetInfo?.uuid && assetInfo.imported!==false) break;
                 await sleep(300);
             }
-            if (!assetInfo) {
+            if (!assetInfo?.uuid || assetInfo.imported===false) {
                 ready = false;
-                files.push({ src: item.from, url: item.dbUrl, rel: item.rel, ready: false });
+                files.push({ src: item.from, url: item.dbUrl, rel: item.rel, ready:false, stage:'import-timeout', uuid:assetInfo?.uuid });
                 continue;
             }
-            let subAssets: any[] = Array.isArray(assetInfo.subAssets)
-                ? assetInfo.subAssets.map((sub: any) => ({ name: sub.name, url: sub.url, uuid: sub.uuid, type: sub.type }))
-                : null;
-            if (!subAssets) {
-                // 兜底：子资源 url 形如 <资源url>/<名字>，用 query-assets 查
-                const subs: any[] = await Editor.Message.request(ASSET_DB, 'query-assets', { pattern: `${item.dbUrl}/*` });
-                subAssets = (subs || []).map((sub: any) => ({
-                    name: sub.url.slice(item.dbUrl.length + 1),
-                    url: sub.url,
-                    uuid: sub.uuid,
-                    type: sub.type,
-                }));
+            const subAssets=await subAssetsOf({...assetInfo,url:item.dbUrl});
+            const row:any={src:item.from,url:item.dbUrl,rel:item.rel,ready:true,uuid:assetInfo.uuid,type:assetInfo.type,subAssets,stage:'imported'};
+            if(params.inspect||params.probe) {
+                try {
+                    const info=await inspectAsset(item.dbUrl,0,params.probe===true);
+                    row.registration=info.registration;
+                    row.instantiate=info.instantiate;
+                    row.issues=info.issues;
+                    if(info.registration)row.stage=info.registration.verified===false?'registration-pending':
+                        info.registration.registered?'registered':'not-registered';
+                    if(info.instantiate)row.stage=info.instantiate.ok?'instantiable':'instance-error';
+                } catch(err){row.issues=[{stage:'inspection',error:String(err)}];}
             }
-            files.push({ src: item.from, url: item.dbUrl, rel: item.rel, ready: true, uuid: assetInfo.uuid, type: assetInfo.type, subAssets });
+            files.push(row);
         }
 
         return { ready, dirUrl: dbDir, refreshUrl, count: items.length, files };
@@ -1868,17 +1986,25 @@ const scriptList: OperationDefinition = {
     name: 'script.list',
     title: '列出脚本组件',
     description: '列出编辑器里已注册的全部组件（内置 + 用户脚本），带 cid / path / assetUuid',
-    params: {},
-    schema: noParams(),
-    async run() {
+    params: {match:'按 CID / 类名 / 脚本 UUID 精确筛选',verify:'通过场景脚本检查注册状态'},
+    schema: {type:'object',properties:{match:{type:'string'},verify:{type:'boolean'}},additionalProperties:false},
+    async run(params) {
         const list: any[] = await Editor.Message.request(SCENE, 'query-components');
-        const items = (list || []).map((item) => ({
+        const items = (list || []).filter(c=>!params.match||[c.name,c.cid,c.assetUuid].includes(params.match)).map((item) => ({
             name: item.name,
             cid: item.cid,
             path: item.path,
             assetUuid: item.assetUuid,
             isScript: !!item.assetUuid,
         }));
+        if(params.verify===true) for(const c of items as any[]) {
+            if(!c.isScript)continue;
+            try {
+                const generation=await Editor.Message.request(SCENE,'execute-scene-script',{name:packageJSON.name,method:'scriptRegistration',args:[c.cid]});
+                c.registered=!!generation;
+                c.generation=generation||null;
+            } catch(e){ c.registered=null; c.error=String(e); }
+        }
         return { total: items.length, components: items };
     },
 };
@@ -1932,6 +2058,7 @@ const nodeAddComponent: OperationDefinition = {
         }
 
         // 内置组件（cc.Sprite 之类）走编辑器消息通道，能进 undo 体系
+        if((params as any)[retryOnly])throw new Error('重试时组件已不存在，不自动补写');
         const isBuiltin = component.startsWith('cc.');
         let channel = 'message';
 
@@ -2074,63 +2201,49 @@ const nodeDebug: OperationDefinition = {
 
 // ---------------------------------------------------------------- 场景截图
 
-const sceneCapture: OperationDefinition = {
-    name: 'scene.capture',
-    title: '场景截图',
-    description: '用场景相机离屏截取 Canvas。默认返回 MCP JPEG 图像块及尺寸：canvasWidth/Height 为渲染尺寸，outputWidth/Height 为输出尺寸。传 outPath 时将 JPEG 保存到磁盘并返回路径。',
-    params: {
-        maxW: '输出图宽度上限（像素），默认 768',
-        outPath: '可选：把 JPEG 写到该绝对路径（目录会自动创建）',
-    },
-    schema: {
-        type: 'object',
-        properties: {
-            maxW: { type: 'number', description: '输出图宽度上限（像素），默认 768' },
-            outPath: { type: 'string', description: '可选：JPEG 落盘的绝对路径' },
-        },
-        additionalProperties: false,
-    },
-    async run(params) {
-        const maxW = pickNumber(params, 'maxW', 768) || 768;
-        const result = await Editor.Message.request(SCENE, 'execute-scene-script', {
-            name: packageJSON.name,
-            method: 'captureScene',
-            args: [maxW],
-        });
-        if (!result || result.ok === false) {
-            throw new Error((result && result.error) || '场景截图失败');
-        }
-        const outPath = pickString(params, 'outPath', '').trim();
-        if (outPath && result.base64) {
-            const abs = resolve(outPath);
-            await mkdir(dirname(abs), { recursive: true });
-            await writeFile(abs, Buffer.from(String(result.base64), 'base64'));
-            return { ...result, base64: undefined, savedTo: abs };
-        }
-        return result;
-    },
-};
 
 const sceneReopen: OperationDefinition = {
     name: 'scene.reopen',
     title: '重开场景',
     description: '保存当前场景后重新打开它，触发场景进程重新导入用户脚本模块（外部写入的 .ts 编译后需要这一步才能在引擎里挂载）',
-    params: {},
-    schema: { type: 'object', properties: {}, additionalProperties: false },
-    async run() {
-        const save: any = await Editor.Message.request(SCENE, 'save-scene');
+    params: {verify:'保存后从磁盘及重开文档分别校验',expect:expectSchema.description},
+    schema: { type: 'object', properties: {verify:{type:'boolean'},expect:expectSchema}, additionalProperties: false },
+    async run(params) {
+        const verify=params.verify===true || !!params.expect?.length;
+        const receipt = await sceneSave.run(params);
+        const save = receipt.sceneUuid;
         const status: any = await Editor.Message.request(SCENE, 'query-current-scene');
         const uuid = typeof status === 'string' ? status : (status && status.uuid);
         if (!uuid) throw new Error('拿不到当前场景 uuid: ' + JSON.stringify(status));
+        if(!save||save!==uuid||receipt.dirtyAfter)throw Object.assign(new Error('保存结果无法确认，已中止重开'),{data:receipt});
         // 已打开场景的 open-scene 可能被忽略：先切到空场景再切回，强制场景进程重载脚本模块
         let empty: any = null;
         try {
             empty = await Editor.Message.request(SCENE, 'load-empty-scene');
         } catch (e) {
             empty = String((e as Error).message || e);
+            if(verify) throw Object.assign(new Error('已保存，无法切换空场景验证重开：'+empty),{data:{saved:save,sceneUuid:uuid,disk:receipt.disk,verified:false}});
         }
-        const opened = await Editor.Message.request(SCENE, 'open-scene', uuid);
-        return { saved: save, sceneUuid: uuid, empty, opened };
+        let opened:any;
+        try {
+            opened = await Editor.Message.request(SCENE, 'open-scene', uuid);
+            if(!verify)return {saved:save,sceneUuid:uuid,empty,opened};
+            const deadline=Date.now()+12000;
+            do {
+                if(await Editor.Message.request(SCENE,'query-is-ready') &&
+                    unwrap((await Editor.Message.request(SCENE,'query-node-tree'))?.uuid)===uuid) {
+                    const validation=await sceneValidate.run({expect:params.expect});
+                    if(!validation.verified||validation.sceneUuid!==uuid)
+                        throw Object.assign(new Error('重开后回读未通过'),{data:validation});
+                    return {saved:save,sceneUuid:uuid,empty,opened,disk:receipt.disk,validation,verified:true};
+                }
+                await sleep(120);
+            }while(Date.now()<deadline);
+            throw new Error('重开场景超时');
+        }catch(err:any){
+            throw Object.assign(new Error('已保存，重开检查失败：'+err.message),{data:{saved:save,sceneUuid:uuid,empty,opened,
+                disk:receipt.disk,validation:err.data,verified:false}});
+        }
     },
 };
 
@@ -2561,8 +2674,8 @@ const batchRun: OperationDefinition = {
     title: '批量执行操作',
     description:
         '按顺序执行一组操作，把 N 次往返合并为一次调用。' +
-        '每项独立进编辑器 undo 体系（一批 = 多条 undo 记录）；stopOnError=true（默认）时遇错中止，' +
-        '任一项失败，调用返回错误并附已执行项结果和从 0 起的失败索引 failedIndices；已执行的写入不会回滚。batch.run 不允许嵌套。' +
+        '默认遇错停止并报告 failedIndices；dryRun 只做预检，operationId 用于装配请求的安全重试。' +
+        'rollbackOnError 仅支持可核验的普通节点属性。默认不回滚，禁止嵌套。' +
         '参数值支持引用前项结果：形如 "$0.data.uuid" 的字符串会替换成第 0 项 results[0].data.uuid 的值，' +
         '也可用等价短写 "$0.uuid"（路径相对 results[i].data 解析）；可嵌套在对象/数组里' +
         '（例如 node.create 之后 node.move 传 {"uuid":"$0.data.uuid"}）；路径段支持数组下标（"$0.nodes[1].uuid" 直达模板子节点）。' +
@@ -2571,6 +2684,9 @@ const batchRun: OperationDefinition = {
     params: {
         items: '操作数组，每项形如 {"op":"node.move","params":{...}}；params 里可用 "$<i>.<路径>" 引用第 i 项结果（仅限本批）',
         stopOnError: '遇错是否中止后续操作，默认 true',
+        dryRun:'只预检，动态引用标记为执行时核对',
+        operationId:'稳定批次标识，限可重试节点操作',
+        rollbackOnError:'限可验证普通节点属性，失败时反向检查并恢复本次写入',
     },
     schema: {
         type: 'object',
@@ -2589,6 +2705,7 @@ const batchRun: OperationDefinition = {
                 },
             },
             stopOnError: { type: 'boolean', description: '遇错是否中止，默认 true' },
+            dryRun:{type:'boolean'},operationId:{type:'string',minLength:1,maxLength:100},rollbackOnError:{type:'boolean'},
         },
         required: ['items'],
         additionalProperties: false,
@@ -2600,6 +2717,20 @@ const batchRun: OperationDefinition = {
             throw new Error('stopOnError 必须为布尔值');
         }
         const stopOnError = params.stopOnError !== false;
+        const managed=params.operationId!==undefined;
+        if(params.rollbackOnError&&(managed||items.some(item=>mutates(String(item?.op||''))&&!['node.move','node.setProperty'].includes(item?.op))))
+            throw new Error('rollbackOnError 仅适用于未启用 operationId 的普通节点属性批次');
+        if(params.dryRun || managed || params.rollbackOnError) {
+            const report=await preflight(items,registryMap,managed,async(name,p)=>{
+                if(name==='node.create'&&(p.builtin||p.prefab))
+                    await resolvePrefabAsset(p.builtin||'',p.prefab||'');
+                if(name==='node.bindProperty')await nodeBindProperty.run({...p,[inspectOnly]:true});
+            });
+            if(params.dryRun)return report;
+        }
+        type Enter=(i:number,name:string,p:any)=>Promise<boolean>;
+        const execute=async(enter?:Enter,done?:(i:number)=>Promise<void>)=>{
+        const snapshots:{index:number;param:any;value:any;document:string}[]=[];
         const results: BatchItemResult[] = [];
         const failedIndices: number[] = [];
         let aborted = false;
@@ -2612,8 +2743,37 @@ const batchRun: OperationDefinition = {
                 if (op === 'batch.run') throw new Error('batch.run 不允许嵌套');
                 const unknown = Object.keys(item).find((key) => key !== 'op' && key !== 'params');
                 if (unknown !== undefined) throw new Error(`批处理项不识别字段 ${unknown}，请使用 op 和 params`);
-                const itemParams = resolveResultRefs(item.params, results);
-                const data = await runOperation(op, itemParams);
+                const itemParams = item.params===undefined?{}:resolveResultRefs(item.params,results);
+                const repeated=enter?await enter(index,op,itemParams):false;
+                const prop=op==='node.move'?{uuid:itemParams.uuid,path:'position',value:{
+                    x:pickNumber(itemParams,'x'),y:pickNumber(itemParams,'y'),z:pickNumber(itemParams,'z')
+                }}:op==='node.setProperty'?itemParams:null;
+                let data:any;
+                if(repeated && prop){
+                    await checkedProperty(prop);
+                    data=op==='node.move' ? {uuid:prop.uuid,path:'position',position:prop.value} : {uuid:prop.uuid,path:prop.path,dump:prop.dump||{value:prop.value}};
+                    data.applied=false;data.verified=true;data.reused=true;
+                } else {
+                    if(repeated) {
+                        if(op==='node.reparent'){
+                            const p=await reparentPlan(await Editor.Message.request(SCENE,'query-node-tree'),itemParams);
+                            if(p.previousParent!==p.parent)throw new Error('节点已被重新挂载，拒绝重放');
+                            itemParams.dryRun=true;
+                        }
+                        itemParams[retryOnly]=true;
+                    }
+                    if(params.rollbackOnError&&prop){
+                        if(!['position','scale','eulerAngles','rotation','active','name','layer'].includes(prop.path))
+                            throw new Error('仅可恢复节点位置、缩放、角度、活动状态、名称、层级掩码');
+                        const document=unwrap((await Editor.Message.request(SCENE,'query-node-tree'))?.uuid);
+                        const read=prop.path==='rotation'?{...prop,path:'eulerAngles'}:prop;
+                        const value=await snapshotProperty(read);
+                        snapshots.push({index,param:prop,value,document});
+                    }
+                    data=await runOperation(op,itemParams);
+                    if(prop && (params.rollbackOnError || managed)) await checkedProperty(prop);
+                }
+                if(done)await done(index);
                 results.push({ index, op, ok: true, data, cost: Date.now() - start });
             } catch (e) {
                 failedIndices.push(index);
@@ -2629,16 +2789,33 @@ const batchRun: OperationDefinition = {
                 }
             }
         }
+        const recovered:number[]=[],unrecovered:any[]=[];
+        if(failedIndices.length && params.rollbackOnError) {
+            for(const {index,param,value,document} of snapshots.reverse()){
+                try{
+                    if(document!==unwrap((await Editor.Message.request(SCENE,'query-node-tree'))?.uuid))throw new Error('文档已切换');
+                    await checkedProperty(param);
+                    const restore={uuid:param.uuid,path:param.path,value,type:param.type||param.dump?.type,verify:true};
+                    await runOperation('node.setProperty',restore);
+                    recovered.push(index);
+                } catch(err){unrecovered.push({index,reason:String(err)});}
+            }
+        }
         const summary = {
             total: items.length,
             ok: results.length - failedIndices.length,
             failed: failedIndices.length,
             failedIndices, aborted, results,
+            notExecuted:items.slice(results.length).map((_,i)=>results.length+i),
+            completed:results.filter(r=>r.ok).map(r=>r.index),
+            recovered,unrecovered,operationId:params.operationId,
         };
         if (failedIndices.length) {
             throw Object.assign(new Error(`批处理失败，失败项索引：${failedIndices.join(', ')}`), { data: summary });
         }
         return summary;
+        };
+        return managed?managedBatch(params.operationId,items,execute):execute();
     },
 };
 
@@ -2658,18 +2835,21 @@ const mcpStatus: OperationDefinition = {
 const mcpRestart: OperationDefinition = {
     name: 'mcp.restart',
     title: '重启 MCP 服务器',
-    description: '重启 mcp-server 子进程（修改 mcp-server/index.js 后让代码生效）；只接管本编辑器启动的实例',
+    description: '重启本编辑器管理的 mcp-server。显式 reloadExtension=true 在场景干净时重载本项目插件并恢复原托管端口，已有会话需重新连接。',
     params: {
+        reloadExtension: '可选，仅升级本项目插件后使用，默认 false',
         port: '可选。监听端口，默认沿用当前端口（无运行实例时用上次端口，再退回 3002）',
     },
     schema: {
         type: 'object',
         properties: {
             port: { type: 'number', description: '监听端口，默认沿用当前端口' },
+            reloadExtension: {type:'boolean'},
         },
         additionalProperties: false,
     },
     async run(params) {
+        if(params.reloadExtension===true) return scheduleReload();
         const before = await mcpServerStatus();
         const port = pickNumber(params, 'port', 0) || before.port || before.lastPort || 3002;
         if (before.running && !before.owned) {
@@ -2692,6 +2872,8 @@ const mcpRestart: OperationDefinition = {
 // ---------------------------------------------------------------- 注册表
 
 const registry: OperationDefinition[] = [
+    ...previewOps,
+    ...buildOps,
     editorInfo,
     sceneStatus,
     sceneTree,
@@ -2708,12 +2890,17 @@ const registry: OperationDefinition[] = [
     assetList,
     assetDelete,
     assetImport,
+    assetInspect,
+    prefabInspect,
+    sceneValidate,
+    nodeReparent,
     batchRun,
     mcpStatus,
     mcpRestart,
     sceneScriptInfo,
     sceneScriptDemo,
-    sceneCapture,
+    ...threeOps,
+    sceneCapture3D,
     sceneReopen,
     sceneCreate,
     sceneOpen,
@@ -2728,6 +2915,7 @@ const registry: OperationDefinition[] = [
     nodeDebug,
 ];
 
+protectOperations(registry);
 const registryMap: { [name: string]: OperationDefinition } = Object.create(null);
 for (const operation of registry) {
     registryMap[operation.name] = operation;

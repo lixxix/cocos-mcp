@@ -1,0 +1,721 @@
+[
+  {
+    "name": "bridge_status",
+    "schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "conventions",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "section": {
+          "type": "string",
+          "description": "可选。只返回标题匹配该关键词的小节（如 \"prefab\"、\"事件\"），不传返回全文"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "editor_info",
+    "schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_status",
+    "schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_tree",
+    "schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_create",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "节点名"
+        },
+        "parent": {
+          "type": "string",
+          "description": "父节点 uuid（不支持路径，无效时静默建到场景根）；留空则建在场景根下；填 @selection 则建在当前选中节点下"
+        },
+        "builtin": {
+          "type": "string",
+          "description": "内置模板短名，映射到 db://internal/default_prefab/<builtin>.prefab，常用模板都带子目录前缀：ui/Button、ui/Label、ui/Sprite、ui/Canvas、ui/Layout、3d/Cube、light/Point Light；裸短名 Button、Label、Sprite 不存在（须写 ui/Button 等）；与 prefab 二选一"
+        },
+        "prefab": {
+          "type": "string",
+          "description": "任意 prefab 资产（db:// url 或 uuid），实例化进场景，与 builtin 二选一"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_delete",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "节点 uuid（多个用逗号分隔），或 @selection 删除当前选中节点"
+        }
+      },
+      "required": [
+        "uuid"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_move",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        },
+        "x": {
+          "type": "number",
+          "description": "x 坐标"
+        },
+        "y": {
+          "type": "number",
+          "description": "y 坐标"
+        },
+        "z": {
+          "type": "number",
+          "description": "z 坐标"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_move_engine",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        },
+        "x": {
+          "type": "number",
+          "description": "x 坐标"
+        },
+        "y": {
+          "type": "number",
+          "description": "y 坐标"
+        },
+        "z": {
+          "type": "number",
+          "description": "z 坐标"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_set_property",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "节点 uuid（不支持路径），留空则用当前选中节点"
+        },
+        "path": {
+          "type": "string",
+          "description": "属性路径，如 position、components.0.string"
+        },
+        "value": {
+          "description": "属性值"
+        },
+        "type": {
+          "type": "string",
+          "description": "dump 类型名（可选）"
+        },
+        "dump": {
+          "type": "object",
+          "description": "完整 dump 对象（可选，兜底用）"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_set_property_engine",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        },
+        "component": {
+          "type": "string",
+          "description": "组件类名或 cid，留空表示节点本身"
+        },
+        "prop": {
+          "type": "string",
+          "description": "属性名"
+        },
+        "value": {
+          "description": "属性值"
+        }
+      },
+      "required": [
+        "prop"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_bind_property",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "属性所在节点：uuid 或节点路径，留空用当前选中节点"
+        },
+        "component": {
+          "type": "string",
+          "description": "组件定位：索引数字 / 类名（cc.Label、ItemBadge）/ cid"
+        },
+        "property": {
+          "type": "string",
+          "description": "属性名，如 badge、tipLabel、spriteFrame"
+        },
+        "target": {
+          "description": "绑定目标：{node,component} 组件引用 | {node} 节点引用 | {asset:\"db://…\"} 资产 | uuid 字符串 | null 解绑"
+        },
+        "type": {
+          "type": "string",
+          "description": "可选。dump 类型名，默认自动推断"
+        },
+        "path": {
+          "type": "string",
+          "description": "可选。原始属性路径（如 __comps__.1.badge），跳过 component/property 拼装"
+        },
+        "bindings": {
+          "type": "array",
+          "description": "批量绑定：每项 {uuid, component, property, target[, type]}，与单条参数二选一；多条全部生效并逐条回读验证",
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_create_prefab",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        },
+        "url": {
+          "type": "string",
+          "description": "目标路径 db://assets/....prefab，留空则用 db://assets/prefabs/<节点名>.prefab"
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "同名资源已存在时是否保留资源 UUID 并覆盖"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "prefab_open",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "预制体 db:// 路径或 uuid"
+        },
+        "saveCurrent": {
+          "type": "boolean",
+          "description": "默认 true"
+        },
+        "assumeClean": {
+          "type": "boolean",
+          "description": "预制体编辑模式下跳过安全检查，默认 false"
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "description": "默认 30000"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_save",
+    "schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "asset_list",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "路径匹配（globs），默认 db://assets/**"
+        },
+        "limit": {
+          "type": "number",
+          "description": "最多返回条数，默认 50"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "asset_delete",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "资源 uuid"
+        },
+        "url": {
+          "type": "string",
+          "description": "资源路径 db://..."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "asset_import",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "src": {
+          "type": "string",
+          "description": "磁盘源路径（文件或目录）；省略 = 纯刷新模式"
+        },
+        "dbPath": {
+          "type": "string",
+          "description": "目标 db://assets/..."
+        },
+        "waitTimeout": {
+          "type": "number",
+          "description": "轮询超时毫秒，默认 15000"
+        }
+      },
+      "required": [
+        "dbPath"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "batch_run",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "操作数组",
+          "items": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "description": "操作名，如 node.create"
+              },
+              "params": {
+                "type": "object",
+                "description": "该操作的参数，可用 \"$i.path\" 引用前项结果"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "stopOnError": {
+          "type": "boolean",
+          "description": "遇错是否中止，默认 true"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mcp_status",
+    "schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mcp_restart",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "type": "number",
+          "description": "监听端口，默认沿用当前端口"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_script_info",
+    "schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_script_demo",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "节点名"
+        },
+        "x": {
+          "type": "number",
+          "description": "x 坐标"
+        },
+        "y": {
+          "type": "number",
+          "description": "y 坐标"
+        },
+        "z": {
+          "type": "number",
+          "description": "z 坐标"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_capture",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "maxW": {
+          "type": "number",
+          "description": "输出图宽度上限（像素），默认 768"
+        },
+        "outPath": {
+          "type": "string",
+          "description": "可选：JPEG 落盘的绝对路径"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_reopen",
+    "schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_create",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "新场景 db:// 路径，如 db://assets/scenes/helloworld.scene"
+        },
+        "template": {
+          "type": "string",
+          "description": "'2d'（默认）/ 'empty'，或完整模板 db:// 路径"
+        },
+        "open": {
+          "type": "boolean",
+          "description": "创建后是否立即打开，默认 false"
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "同名文件已存在时是否覆盖，默认 false"
+        },
+        "openTimeout": {
+          "type": "number",
+          "description": "等待场景切换超时毫秒，默认 30000"
+        },
+        "assumeClean": {
+          "type": "boolean",
+          "description": "预制体编辑模式下跳过安全检查，默认 false"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_open",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "场景资产 db:// 路径或 uuid"
+        },
+        "saveCurrent": {
+          "type": "boolean",
+          "description": "默认 true"
+        },
+        "assumeClean": {
+          "type": "boolean",
+          "description": "预制体编辑模式下跳过安全检查，默认 false"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "预制体模式切换轮询超时毫秒，默认 30000"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_close",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "force": {
+          "type": "boolean",
+          "description": "默认 false"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "project_set_design_resolution",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192,
+          "description": "设计分辨率宽，如 720"
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192,
+          "description": "设计分辨率高，如 1280"
+        },
+        "fitWidth": {
+          "type": "boolean",
+          "description": "可选。是否适配宽度，缺省沿用当前值"
+        },
+        "fitHeight": {
+          "type": "boolean",
+          "description": "可选。是否适配高度，缺省沿用当前值"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_create_component_msg",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "节点 uuid"
+        },
+        "component": {
+          "type": "string",
+          "description": "组件 cid 或类名"
+        }
+      },
+      "required": [
+        "node",
+        "component"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "script_create",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "脚本路径，如 db://assets/scripts/Player.ts"
+        },
+        "className": {
+          "type": "string",
+          "description": "类名，默认取文件名"
+        },
+        "properties": {
+          "type": "array",
+          "description": "属性声明数组",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "default": {}
+            }
+          }
+        },
+        "body": {
+          "type": "string",
+          "description": "额外的类体代码"
+        },
+        "imports": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "额外的 import 语句，逐行原样插入到 cc import 之后"
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "同名文件已存在时是否覆盖"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "script_list",
+    "schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_add_component",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        },
+        "component": {
+          "type": "string",
+          "description": "组件 cid 或类名"
+        }
+      },
+      "required": [
+        "component"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_remove_component",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "type": "string",
+          "description": "组件 uuid"
+        }
+      },
+      "required": [
+        "component"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_list_components",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_debug",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "节点 uuid"
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

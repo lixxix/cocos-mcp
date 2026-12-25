@@ -157,6 +157,8 @@ function bridgeRequest(method, urlPath, body, bridge = readBridgeFile()) {
         req.on('error', (e) => reject(new Error(`无法连接扩展桥 http://127.0.0.1:${bridge.port}：${e.message}`)));
         if (urlPath === '/health') {
             req.setTimeout(2000, () => req.destroy(new Error('健康检查超时')));
+        } else {
+            req.setTimeout(120000, () => req.destroy(new Error('扩展桥超时，操作结果未知，请先回读状态')));
         }
         if (payload !== null) req.write(payload);
         req.end();
@@ -278,9 +280,14 @@ async function listTools() {
 function operationToolResult(result) {
     const images = [];
     function extractCapture(item) {
-        if (item?.op !== 'scene.capture' || !item.ok || typeof item.data?.base64 !== 'string' || !item.data.base64) return;
+        if (item?.data?.capture?.base64 && ['preview.wait','preview.start'].includes(item.op)) {
+            const {base64, ...meta} = item.data.capture;
+            images.push({type:'image',mimeType:meta.mimeType==='image/png'?'image/png':'image/jpeg',data:base64});
+            item.data.capture={...meta,imageContentIndex:images.length};
+        }
+        if (!['scene.capture', 'preview.capture'].includes(item?.op) || !item.ok || typeof item.data?.base64 !== 'string' || !item.data.base64) return;
         const { base64, ...metadata } = item.data;
-        images.push({ type: 'image', mimeType: 'image/jpeg', data: base64 });
+        images.push({ type: 'image', mimeType: metadata.mimeType === 'image/png' ? 'image/png' : 'image/jpeg', data: base64 });
         item.data = { ...metadata, imageContentIndex: images.length };
     }
     if (result.op === 'batch.run' && Array.isArray(result.data?.results)) {

@@ -3,6 +3,8 @@ import packageJSON from '../package.json';
 import { listOperations, runOperation } from './operations';
 import { log } from './logger';
 import { MAIN_BUILD } from './build-info';
+import { stopBuilds } from './build-ops';
+import { stopPreviews } from './preview-ops';
 import { startBridge, stopBridge, getBridge } from './bridge';
 import { startMcpServer, stopMcpServer, mcpServerStatus, McpServerState } from './mcp-process';
 import { writeAgentsMd, AgentsMdResult } from './agents-md';
@@ -183,6 +185,8 @@ export function load() {
  * 扩展卸载
  */
 export function unload() {
+    stopPreviews();
+    stopBuilds();
     void stopMcpServer();
     stopBridge();
     log('extension-unload', { name: packageJSON.name });

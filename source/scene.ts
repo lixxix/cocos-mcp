@@ -133,6 +133,7 @@ function describeRef(cc: any, value: any): any {
 /** 对照调用者提交的 JSON 字段读取引擎值，避免展开含循环引用的节点和组件。 */
 function matchesPropertyValue(actual: any, expected: any): boolean {
     if (actual === expected) return true;
+    if (typeof actual==='number' && typeof expected==='number') return Math.abs(actual-expected)<=1e-5;
     if (!actual || !expected || typeof actual !== 'object' || typeof expected !== 'object') return false;
     if (Array.isArray(actual) !== Array.isArray(expected)) return false;
     if (Array.isArray(expected) && actual.length !== expected.length) return false;
@@ -215,6 +216,7 @@ function kickRepaint(cc: any): string {
     return 'none';
 }
 
+import { threeMethods, disposeThree } from './three-scene';
 export function load(): void {
     try {
         const cc = getEngine();
@@ -225,11 +227,13 @@ export function load(): void {
 }
 
 export function unload(): void {
+    disposeThree();
     cachedEngine = null;
 }
 
 /** 场景脚本对外暴露的方法，通过 execute-scene-script 调用 */
 export const methods = {
+    ...threeMethods,
     scriptRegistration(cid: string): string | null {
         const cls = getEngine().js.getClassById(cid);
         if (typeof cls !== 'function') return null;
@@ -246,6 +250,62 @@ export const methods = {
         if (!node) throw new Error(`场景里找不到节点: ${nodeUuid}`);
         const info = node._prefab;
         return { assetUuid: info?.asset?._uuid || null, root: info?.root === node };
+    },
+
+    inspectSceneNode(uuid: string, parent?: string): any {
+        const cc=getEngine(), scene=cc.director.getScene();
+        const node=findByUuid(scene,uuid);
+        if(!node) throw new Error('找不到节点：'+uuid);
+        const Mat=cc.Mat4;
+        if(parent) {
+            const target=findByUuid(scene,parent);
+            if(!target) throw new Error('找不到父节点：'+parent);
+            const world=target.worldMatrix;
+            if(Math.abs(Mat.determinant(world))<1e-10) throw new Error('父节点的世界变换不可逆');
+            const local=Mat.multiply(new Mat(),Mat.invert(new Mat(),world),node.worldMatrix);
+            const r=new cc.Quat(), p=new cc.Vec3(), s=new cc.Vec3();
+            Mat.toRTS(local,r,p,s);
+            if(!Mat.equals(local,Mat.fromRTS(new Mat(),r,p,s),1e-5))
+                throw new Error('改父级将产生无法分解的剪切变换，已停止');
+        }
+        return {uuid,parent:node.parent?.uuid || null,world:Mat.toArray([],node.worldMatrix),
+            local:Mat.toArray([],node.matrix || Mat.fromRTS(new Mat(),node.rotation,node.position,node.scale))};
+    },
+
+    inspectPrefabInstance(uuid:string):any {
+        const node=findByUuid(getEngine().director.getScene(),uuid);
+        if(!node) throw new Error('找不到节点：'+uuid);
+        const info=node._prefab;
+        const root=info?.root;
+        const source=root?._prefab || info;
+        const overrides=source?.instance?.propertyOverrides||[];
+        return { uuid,assetUuid:source?.asset?._uuid||null,root:root?.uuid||null,fileId:info?.fileId||null,
+            instanceFileId:source?.instance?.fileId||null,
+            nested:(source?.nestedPrefabInstanceRoots||[]).map((n:any)=>n?.uuid),
+            overrideCount:overrides.length, targetOverrideCount:(source?.targetOverrides||[]).length,
+            overrides:overrides.slice(0,64).map((v:any)=>({target:v.targetInfo?.localID,path:v.propertyPath})) };
+    },
+
+    async probePrefab(uuid:string):Promise<any> {
+        const cc=getEngine();
+        let asset:any, instance:any, timer:ReturnType<typeof setTimeout> | undefined;
+        try {
+            asset=await new Promise<any>((resolve,reject)=>{
+                timer=setTimeout(()=>reject(new Error('预制体加载超时')),10000);
+                cc.assetManager.loadAny({uuid,type:cc.Prefab},(error:any,prefab:any)=>error?reject(error):resolve(prefab));
+            });
+            if(!(asset instanceof cc.Prefab)) return {ok:false,error:'资源不是可实例化的 Prefab'};
+            asset.addRef();
+            instance=cc.instantiate(asset);
+            if(!instance) return {ok:false,error:'未生成临时实例'};
+            return {ok:true,uuid,name:instance.name,children:instance.children.length,
+                animations:instance.getComponentsInChildren(cc.Animation).map((a:any)=>({node:a.node.name,clips:a.clips.map((clip:any)=>clip?.name||null)}))};
+        } catch(e){return {ok:false,error:String(e)};}
+        finally {
+            if(timer) clearTimeout(timer);
+            instance?.destroy();
+            if(asset instanceof cc.Prefab) asset.decRef();
+        }
     },
 
     /**
@@ -397,7 +457,7 @@ export const methods = {
             try {
                 const nameMap = cc.js._nameToClass;
                 if (nameMap && typeof nameMap.forEach === 'function') {
-                    nameMap.forEach((value: any, key: string) => {
+                    nameMap.forEach((_value: any, key: string) => {
                         if (key && !key.startsWith('cc.') && key.indexOf('.') < 0) registered.push(key);
                     });
                 }
@@ -546,6 +606,7 @@ export const methods = {
             // Inspector 的节点 rotation 字段对应角度；引擎 node.rotation 自身是四元数。
             if (expected !== undefined && host === node && keys[0] === 'rotation') keys[0] = 'eulerAngles';
             for (const key of keys) {
+                if(['__proto__','constructor','prototype'].includes(key)) return {ok:false,error:'无效属性路径'};
                 if (value == null || !(key in Object(value))) {
                     return { ok: false, error: `属性不存在：${prop}` };
                 }
@@ -573,7 +634,7 @@ export const methods = {
         try {
             const nameMap = cc.js._nameToClass;
             if (nameMap && typeof nameMap.forEach === 'function') {
-                nameMap.forEach((value: any, key: string) => { if (key) names.push(key); });
+                nameMap.forEach((_value: any, key: string) => { if (key) names.push(key); });
             }
         } catch (e) {
             return { ok: false, error: String(e) };

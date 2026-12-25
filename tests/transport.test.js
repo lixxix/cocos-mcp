@@ -38,12 +38,16 @@ test('HTTP transport returns diagnostic metadata and native screenshot content',
         } else if (req.url === '/health') {
             res.writeHead(healthy ? 200 : 503).end(JSON.stringify({ ok: healthy, pid: healthPid }));
         } else if (req.url === '/ops') {
-            res.end(JSON.stringify({ ops: ['scene.capture', 'batch.run'].map(name => ({ name, title: name, description: name })) }));
+            res.end(JSON.stringify({ ops: ['scene.capture', 'batch.run', 'preview.capture', 'preview.wait'].map(name => ({ name, title: name, description: name })) }));
         } else if (req.url === '/op') {
             let body = '';
             for await (const chunk of req) body += chunk;
             const { op, params } = JSON.parse(body);
-            if (op === 'batch.run') {
+            if (op === 'preview.capture') {
+                res.end(JSON.stringify({ ...capture, op }));
+            } else if (op === 'preview.wait') {
+                res.end(JSON.stringify({op,ok:false,error:'timeout',data:{code:'WAIT_TIMEOUT',capture:capture.data}}));
+            } else if (op === 'batch.run') {
                 res.end(JSON.stringify({ op, ok: false, data: { results: [capture, failedCapture, capture], failed: 1 } }));
             } else if (params.outPath) {
                 res.end(JSON.stringify({ op, ok: true, data: { outputWidth: 32, savedTo: params.outPath } }));
@@ -136,6 +140,18 @@ test('HTTP transport returns diagnostic metadata and native screenshot content',
         const failure = await call('scene_capture', { fail: true });
         assert.equal(failure.isError, true);
         assert.deepEqual(JSON.parse(failure.content[0].text), failedCapture);
+    });
+
+    await t.test('preview captures and timeout evidence use separate MCP image blocks', async () => {
+        for (const name of ['preview_capture','preview_wait']) {
+            const result=await call(name,{});
+            const body=JSON.parse(result.content[0].text);
+            assert.equal(result.isError,name==='preview_wait');
+            assert.equal(result.content[1].type,'image');
+            assert.equal(result.content[1].data,jpeg);
+            assert.equal((body.data.capture||body.data).imageContentIndex,1);
+            assert.equal((body.data.capture||body.data).base64,undefined);
+        }
     });
 
     await t.test('a partially failed batch retains the images from successful steps', async () => {

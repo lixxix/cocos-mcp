@@ -1,5 +1,7 @@
 # cocos-mcp-server
 
+本地版本 0.3.0 配合扩展 1.1.0。请查看 [完整的工具参数与 JSON Schema](tools.json)、[Creator 3.8.8 使用指南](../GUIDE.md) 和 [浏览器验证示例](../browser/README.md)。下方保留原版本的常用参数示例。新版本中父节点留空或指定 `@root` 代表当前文档根，无效目标会被拒绝。场景相机、Canvas 和实际运行画面可以分别截图。
+
 自研的 Cocos Creator MCP Server。**独立进程、默认 Streamable HTTP 传输（兼容 stdio）、零第三方依赖**（MCP 协议手写实现，不引入任何现成 MCP 服务或 SDK）。
 
 ## 链路

@@ -1,0 +1,3432 @@
+[
+  {
+    "name": "animation_preview",
+    "operation": "animation.preview",
+    "title": "模型动画预览",
+    "description": "仅在纯模型子树的临时副本上预览，无操作 60 秒回收。play/sample 需 clip，pause/status/stop 用原 node。放置于原模型右侧。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "description": "节点 UUID 或从场景根开始的唯一路径"
+        },
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "node 的 UUID 别名"
+        },
+        "clip": {
+          "type": "string",
+          "minLength": 1,
+          "description": "动作名或 clip UUID"
+        },
+        "time": {
+          "type": "number",
+          "description": "采样时间，秒"
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "description": "动作，默认 sample",
+          "enum": [
+            "sample",
+            "play",
+            "pause",
+            "status",
+            "stop"
+          ]
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "asset_delete",
+    "operation": "asset.delete",
+    "title": "删除资源",
+    "description": "删除 assets 下的资源（脚本 / 预制体 / 贴图等），传 uuid 或 db:// 路径",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "资源 uuid"
+        },
+        "url": {
+          "type": "string",
+          "description": "资源路径 db://..."
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "asset_import",
+    "operation": "asset.import",
+    "title": "导入资源文件",
+    "description": "把磁盘上的文件/目录复制进 assets 并触发 asset-db 导入，轮询到 uuid 就绪后返回（含子资源 uuid，如 spriteFrame）。外部写盘不会触发编辑器的窗口焦点增量检查，必须走本操作（或手动 refresh-asset），否则 uuid 不会生成。src 省略时为纯刷新模式：文件已直接写进 assets（脚本/贴图原地就位），只触发导入不复制，返回 uuid。src 为目录时递归复制整个目录（自动跳过 .meta 等隐藏文件，避免带入旧 uuid）；dbPath 以 / 结尾或无扩展名时视为目标目录，否则视为精确目标文件路径。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "src": {
+          "type": "string",
+          "description": "磁盘源路径（文件或目录）；省略 = 纯刷新模式"
+        },
+        "dbPath": {
+          "type": "string",
+          "description": "目标 db://assets/..."
+        },
+        "waitTimeout": {
+          "type": "number",
+          "description": "轮询超时毫秒，默认 15000"
+        },
+        "inspect": {
+          "type": "boolean"
+        },
+        "probe": {
+          "type": "boolean"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "dbPath"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "asset_inspect",
+    "operation": "asset.inspect",
+    "title": "检查资源与依赖",
+    "description": "读取资源导入、子资源和脚本注册状态。依赖按深度去重；probe=true 时尝试在脱离场景的临时副本验证 Prefab 实例化。",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "asset"
+      ],
+      "properties": {
+        "asset": {
+          "type": "string"
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024
+        },
+        "probe": {
+          "type": "boolean"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      }
+    }
+  },
+  {
+    "name": "asset_list",
+    "operation": "asset.list",
+    "title": "资源列表",
+    "description": "通过 asset-db/query-assets 列出项目资源",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "路径匹配（globs），默认 db://assets/**"
+        },
+        "limit": {
+          "type": "number",
+          "description": "最多返回条数，默认 50"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "batch_run",
+    "operation": "batch.run",
+    "title": "批量执行操作",
+    "description": "按顺序执行一组操作，把 N 次往返合并为一次调用。默认遇错停止并报告 failedIndices；dryRun 只做预检，operationId 用于装配请求的安全重试。rollbackOnError 仅支持可核验的普通节点属性。默认不回滚，禁止嵌套。参数值支持引用前项结果：形如 \"$0.data.uuid\" 的字符串会替换成第 0 项 results[0].data.uuid 的值，也可用等价短写 \"$0.uuid\"（路径相对 results[i].data 解析）；可嵌套在对象/数组里（例如 node.create 之后 node.move 传 {\"uuid\":\"$0.data.uuid\"}）；路径段支持数组下标（\"$0.nodes[1].uuid\" 直达模板子节点）。注意：\"$N\" 引用仅在同一次调用内有效，跨批必须先取回真实 uuid 再引用。node.bindProperty 的 bindings 批量为多条逐条提交、全部生效。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "操作数组",
+          "items": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "description": "操作名，如 node.create"
+              },
+              "params": {
+                "type": "object",
+                "description": "该操作的参数，可用 \"$i.path\" 引用前项结果"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "stopOnError": {
+          "type": "boolean",
+          "description": "遇错是否中止，默认 true"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "rollbackOnError": {
+          "type": "boolean"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "bridge_status",
+    "description": "查询 Cocos MCP 桥接状态（端口、进程、代码版本、端口文件路径），用于排查编辑器是否就绪",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "build_status",
+    "operation": "build.status",
+    "title": "查询构建进度",
+    "description": "读取任务状态、分阶段进度、增量日志、输出目录和静态检查结果。",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "buildId"
+      ],
+      "properties": {
+        "buildId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$",
+          "description": "build_web_mobile 返回的任务 ID"
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      }
+    }
+  },
+  {
+    "name": "build_verify",
+    "operation": "build.verify",
+    "title": "核验 Web Mobile 产物",
+    "description": "重新核对文件、ZIP、调试入口白名单。runtime=true 还启动本机浏览器验证正式包及调试包隔离；未进行运行检查时不标记通过。",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "buildId"
+      ],
+      "properties": {
+        "buildId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$",
+          "description": "build_web_mobile 返回的任务 ID"
+        },
+        "runtime": {
+          "type": "boolean"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      }
+    }
+  },
+  {
+    "name": "build_web_mobile",
+    "operation": "build.webMobile",
+    "title": "启动 Web Mobile 构建",
+    "description": "用 3.8.8 CLI 在临时副本构建。默认 release，both 需项目 mcp-debug/adapter.js。异步返回 buildId；输出到 build/cocos-mcp/<buildId>，不覆盖用户已有目录。仅打包已保存文件。",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "release",
+            "both"
+          ]
+        },
+        "scene": {
+          "type": "string"
+        },
+        "orientation": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "portrait",
+            "landscape"
+          ]
+        },
+        "fromBuild": {
+          "type": "string"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      }
+    }
+  },
+  {
+    "name": "camera_frame_target",
+    "operation": "camera.frameTarget",
+    "title": "相机取景",
+    "description": "保持朝向，按给定宽高比和单侧留白将目标置中，调整透视机位或正交高度及必要裁剪面。默认预演，dryRun:false 写入；遮挡另用截图验证。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "description": "节点 UUID 或从场景根开始的唯一路径"
+        },
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "node 的 UUID 别名"
+        },
+        "camera": {
+          "type": "string",
+          "minLength": 1,
+          "description": "相机节点 UUID、唯一路径或相机组件 UUID"
+        },
+        "recursive": {
+          "type": "boolean",
+          "description": "包含子节点，默认 true"
+        },
+        "includeInactive": {
+          "type": "boolean",
+          "description": "包括未激活的网格，默认 false"
+        },
+        "aspect": {
+          "type": "number",
+          "description": "画面宽度/高度"
+        },
+        "padding": {
+          "type": "number",
+          "description": "四周单侧留白比例 [0,0.5)，默认 0.1"
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "true 只返回变更建议，false 经编辑器消息写入并回读"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "camera"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "console_logs",
+    "operation": "console.logs",
+    "title": "读取分来源日志",
+    "description": "使用 sessionId 读取浏览器日志。编辑器和编译日志使用 source 和文件偏移 after，不要求会话。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "all",
+            "browser",
+            "pageerror",
+            "resource",
+            "editor",
+            "compile"
+          ]
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ]
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "contains": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": []
+    }
+  },
+  {
+    "name": "conventions",
+    "description": "Cocos Creator 3.8 开发规范（核心原则/节点引用/节点层级/预制体划分/事件通信/UI布局适配：内置模板与Widget·Layout/交付要求/MCP坑位）。在编写或修改任何 Cocos 代码、搭节点层级、拆预制体之前必须先调用本工具阅读规范；可传 section 只取标题匹配的小节（如 prefab、事件、layout、坑位）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "section": {
+          "type": "string",
+          "description": "可选。只返回标题匹配该关键词的小节（如 \"prefab\"、\"事件\"），不传返回全文"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "debug_action",
+    "operation": "debug.action",
+    "title": "执行项目调试动作",
+    "description": "仅限已配对的开发预览或独立调试包。相同 requestId 与参数只执行一次，超时后请先查询状态。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "object",
+          "description": "只接受游戏声明的 JSON 参数"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 90000
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "debug_capabilities",
+    "operation": "debug.capabilities",
+    "title": "查询项目声明的调试能力",
+    "description": "列出已配对项目的查询、动作、事件和参数约束，未接入也可用普通输入。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId"
+      ]
+    }
+  },
+  {
+    "name": "debug_query",
+    "operation": "debug.query",
+    "title": "查询项目调试状态",
+    "description": "执行项目声明的只读查询，返回 value、采样时间及会话标识。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "object",
+          "description": "只接受游戏声明的 JSON 参数"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 90000
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "editor_info",
+    "operation": "editor.info",
+    "title": "编辑器 / 项目信息",
+    "description": "打印当前 Creator 版本、项目路径、扩展自身信息",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "material_inspect",
+    "operation": "material.inspect",
+    "title": "材质检查",
+    "description": "只读场景内渲染器，列出材质来源、实例覆盖、材质参数、贴图和共享关系。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "description": "节点 UUID 或从场景根开始的唯一路径"
+        },
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "node 的 UUID 别名"
+        },
+        "renderer": {
+          "type": "string",
+          "minLength": 1,
+          "description": "限定 MeshRenderer 组件 UUID"
+        },
+        "slot": {
+          "type": "number",
+          "description": "限定材质槽，从 0 开始"
+        },
+        "recursive": {
+          "type": "boolean",
+          "description": "包含子节点，默认 true"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mcp_restart",
+    "operation": "mcp.restart",
+    "title": "重启 MCP 服务器",
+    "description": "重启本编辑器管理的 mcp-server。显式 reloadExtension=true 在场景干净时重载本项目插件并恢复原托管端口，已有会话需重新连接。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "type": "number",
+          "description": "监听端口，默认沿用当前端口"
+        },
+        "reloadExtension": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "mcp_status",
+    "operation": "mcp.status",
+    "title": "MCP 服务器状态",
+    "description": "查询 mcp-server 子进程运行状态：端口、pid、是否本编辑器启动、HTTP 探活结果",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "model_inspect",
+    "operation": "model.inspect",
+    "title": "模型检查",
+    "description": "指定 url (db://assets/...glb、其 Prefab 子资源或 .prefab) 检查文件及子资源，或用 node 检查场景实例。返回网格、骨骼、动作、挂点、材质和贴图。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "description": "节点 UUID 或从场景根开始的唯一路径"
+        },
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "node 的 UUID 别名"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "资源 URL 或 UUID"
+        },
+        "recursive": {
+          "type": "boolean",
+          "description": "包含子节点，默认 true"
+        },
+        "includeInactive": {
+          "type": "boolean",
+          "description": "包括未激活的网格，默认 false"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_add_component",
+    "operation": "node.addComponent",
+    "title": "挂载组件",
+    "description": "给节点挂组件：内置组件传 cc.Sprite 之类，用户脚本传 script.list 查到的 cid",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        },
+        "component": {
+          "type": "string",
+          "description": "组件 cid 或类名"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "component"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_align",
+    "operation": "node.align",
+    "title": "3D 对齐或等距排列",
+    "description": "按世界包围盒对齐首个目标，distribute 按输入顺序等间距排列。默认预演，dryRun:false 写入。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "description": "节点 UUID 或从场景根开始的唯一路径"
+          },
+          "minItems": 2,
+          "maxItems": 128,
+          "description": "目标 UUID 或唯一路径数组"
+        },
+        "axis": {
+          "type": "string",
+          "minLength": 1,
+          "description": "排列轴，默认 x",
+          "enum": [
+            "x",
+            "y",
+            "z"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "minLength": 1,
+          "description": "模式，默认 center",
+          "enum": [
+            "min",
+            "center",
+            "max",
+            "distribute"
+          ]
+        },
+        "gap": {
+          "type": "number",
+          "description": "distribute 相邻边界间距，默认 0"
+        },
+        "recursive": {
+          "type": "boolean",
+          "description": "包含子节点，默认 true"
+        },
+        "includeInactive": {
+          "type": "boolean",
+          "description": "包括未激活的网格，默认 false"
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "true 只返回变更建议，false 经编辑器消息写入并回读"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "nodes"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_bind_property",
+    "operation": "node.bindProperty",
+    "title": "绑定引用属性",
+    "description": "给组件绑定引用类型属性（@property(Label/Sprite/自定义脚本/Node/SpriteFrame…)），走 scene/set-property 消息通道（进 undo 体系、可保存进 prefab/scene），与属性检查器拖拽绑定完全等价，支持嵌套 prefab 实例内部的组件（自动生成 targetOverrides 序列化落盘）。单条参数：uuid（属性所在节点，uuid 或路径，留空=当前选中节点）、component（索引/类名/cid）、property（属性名）、target —— {\"node\":\"Pannel/badge\",\"component\":\"ItemBadge\"} 组件引用（推荐，自动解析目标 uuid 与 dump 类型，嵌套 prefab 内的组件也能定位）；{\"node\":\"路径或uuid\"} 节点引用（cc.Node）；{\"asset\":\"db://assets/x.png/spriteFrame\"} 资产引用；null 解绑。target 也可直接传 uuid 字符串（此时建议显式传 type）。批量：bindings=[{uuid,component,property,target},…] 多条逐条提交、全部回读验证；绑定后自动回读场景实际引用验证，不一致会报错。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "属性所在节点：uuid 或节点路径，留空用当前选中节点"
+        },
+        "component": {
+          "type": "string",
+          "description": "组件定位：索引数字 / 类名（cc.Label、ItemBadge）/ cid"
+        },
+        "property": {
+          "type": "string",
+          "description": "属性名，如 badge、tipLabel、spriteFrame"
+        },
+        "target": {
+          "description": "绑定目标：{node,component} 组件引用 | {node} 节点引用 | {asset:\"db://…\"} 资产 | uuid 字符串 | null 解绑"
+        },
+        "type": {
+          "type": "string",
+          "description": "可选。dump 类型名，默认自动推断"
+        },
+        "path": {
+          "type": "string",
+          "description": "可选。原始属性路径（如 __comps__.1.badge），跳过 component/property 拼装"
+        },
+        "bindings": {
+          "type": "array",
+          "description": "批量绑定：每项 {uuid, component, property, target[, type]}，与单条参数二选一；多条全部生效并逐条回读验证",
+          "items": {
+            "type": "object"
+          }
+        },
+        "verify": {
+          "type": "boolean"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_create",
+    "operation": "node.create",
+    "title": "创建节点",
+    "description": "通过 scene/create-node 创建节点，走编辑器 undo 体系。三种用法：1) 默认建空节点（mode=2d 保证含 UITransform、3d 保证不含，auto 跟随编辑器）；2) builtin=内置模板短名，映射到 db://internal/default_prefab/<短名>.prefab，一步实例化完整模板（含子节点与默认资源引用）；常用模板都带子目录前缀——UI 用 ui/Button、ui/Label、ui/Sprite、ui/Canvas、ui/Layout、ui/ScrollView 等（要求场景已有 Canvas），3D 用 3d/Cube、3d/Sphere，灯光用 light/Point Light；裸短名 Button、Label、Sprite 不存在，会报「找不到 prefab 资产」；全量列表用 asset_list(pattern=\"db://internal/default_prefab/**/*.prefab\") 查询；3) prefab=任意预制体（db:// url 或 uuid），把已有 prefab 实例化进场景。注意：parent=节点 UUID、@root（默认）或 @selection，目标无效时拒绝。写后回读实际父级；key 可在同一文档重复装配。模板模式返回值含 nodes:[{name,uuid,parent,components}] 结构化子树（父在前、components 是类型名），batch.run 里用 \"$N.nodes[i].uuid\" 引用子节点，无需解析 subtree 文本",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "节点名"
+        },
+        "parent": {
+          "type": "string",
+          "description": "父节点 UUID、@root（默认）或 @selection。无效时停止。"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "2d",
+            "3d"
+          ],
+          "description": "空节点明确设置 UITransform 的有无；模板保持自身组件。"
+        },
+        "builtin": {
+          "type": "string",
+          "description": "内置模板短名，映射到 db://internal/default_prefab/<builtin>.prefab，常用模板都带子目录前缀：ui/Button、ui/Label、ui/Sprite、ui/Canvas、ui/Layout、3d/Cube、light/Point Light；裸短名 Button、Label、Sprite 不存在（须写 ui/Button 等）；与 prefab 二选一"
+        },
+        "prefab": {
+          "type": "string",
+          "description": "任意 prefab 资产（db:// url 或 uuid），实例化进场景，与 builtin 二选一"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_create_component_msg",
+    "operation": "node.createComponentMsg",
+    "title": "挂载组件（消息通道直通）",
+    "description": "直接走 scene/create-component 消息挂组件，支持自定义脚本 cid（不进引擎通道）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "节点 uuid"
+        },
+        "component": {
+          "type": "string",
+          "description": "组件 cid 或类名"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "node",
+        "component"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_create_prefab",
+    "operation": "node.createPrefab",
+    "title": "保存节点为预制体",
+    "description": "把场景节点（含整棵子树）保存为 .prefab 资源（scene/create-prefab，自动进 undo），节点本身会变成预制体实例。url 留空则存到 db://assets/prefabs/<节点名>.prefab，目标目录不存在时自动创建。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        },
+        "url": {
+          "type": "string",
+          "description": "目标路径 db://assets/....prefab，留空则用 db://assets/prefabs/<节点名>.prefab"
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "同名资源已存在时是否保留资源 UUID 并覆盖"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_debug",
+    "operation": "node.debug",
+    "title": "调试：原始节点 dump",
+    "description": "返回节点在编辑器 dump 里的原始字段，用来摸清 3.8.8 真实的组件字段名",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "节点 uuid"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_delete",
+    "operation": "node.delete",
+    "title": "删除节点",
+    "description": "通过 scene/remove-node 删除指定节点。删除层级管理器中当前选中的节点须显式传 uuid=\"@selection\"",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "节点 uuid（多个用逗号分隔），或 @selection 删除当前选中节点"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "uuid"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_get_bounds",
+    "operation": "node.getBounds",
+    "title": "3D 包围盒",
+    "description": "合并指定节点下网格的包围盒，默认 world。按当前姿态采样，结果含 ready、missing、sources、sampleFrame 和 min/max/center/size。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "description": "节点 UUID 或从场景根开始的唯一路径"
+        },
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "node 的 UUID 别名"
+        },
+        "space": {
+          "type": "string",
+          "minLength": 1,
+          "description": "坐标系",
+          "enum": [
+            "local",
+            "world"
+          ]
+        },
+        "recursive": {
+          "type": "boolean",
+          "description": "包含子节点，默认 true"
+        },
+        "includeInactive": {
+          "type": "boolean",
+          "description": "包括未激活的网格，默认 false"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_list_components",
+    "operation": "node.listComponents",
+    "title": "列出节点组件",
+    "description": "列出某个节点上挂的所有组件",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_move",
+    "operation": "node.move",
+    "title": "移动节点（消息通道）",
+    "description": "通过 scene/set-property 修改节点 position（走编辑器 undo 体系）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        },
+        "x": {
+          "type": "number",
+          "description": "x 坐标"
+        },
+        "y": {
+          "type": "number",
+          "description": "y 坐标"
+        },
+        "z": {
+          "type": "number",
+          "description": "z 坐标"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_move_engine",
+    "operation": "node.move.engine",
+    "title": "移动节点（引擎通道）",
+    "description": "通过场景脚本直接调用引擎 API 设置 position（不进 undo 体系）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        },
+        "x": {
+          "type": "number",
+          "description": "x 坐标"
+        },
+        "y": {
+          "type": "number",
+          "description": "y 坐标"
+        },
+        "z": {
+          "type": "number",
+          "description": "z 坐标"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_remove_component",
+    "operation": "node.removeComponent",
+    "title": "移除组件",
+    "description": "按组件 uuid 移除节点上的组件",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "type": "string",
+          "description": "组件 uuid"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "component"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_reparent",
+    "operation": "node.reparent",
+    "title": "更改节点父级",
+    "description": "更改父级并回读层级、变换。默认保持世界变换；拒绝循环、丢失目标和不可表达的变换。dryRun=true 仅预检。",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uuid",
+        "parent"
+      ],
+      "properties": {
+        "uuid": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string"
+        },
+        "keepWorldTransform": {
+          "type": "boolean"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      }
+    }
+  },
+  {
+    "name": "node_set_property",
+    "operation": "node.setProperty",
+    "title": "设置属性（消息通道）",
+    "description": "通过 scene/set-property 设置节点或组件属性（走编辑器 undo 体系）。uuid 必须是当前场景中的节点 uuid。组件 contentSize 会在写入后回读，实际尺寸不一致时返回错误。path 写法：节点属性直接写名字（position / name / active）；组件属性写 components.<索引>.<属性>，索引用 node_list_components 查（如 components.0.string、components.2.contentSize）。value 是纯 JSON；结构化值（{x,y,z}/{width,height}/{r,g,b,a}）会自动识别成 cc.Vec3/cc.Size/cc.Color。引用类型属性（@property(Label) 之类）传 type=cc.Label、value={\"uuid\":\"目标组件或节点uuid\"}；引用绑定优先用 node_bind_property（自动定位组件/解析目标/批量/回读验证）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "节点 uuid（不支持路径），留空则用当前选中节点"
+        },
+        "path": {
+          "type": "string",
+          "description": "属性路径，如 position、components.0.string"
+        },
+        "value": {
+          "description": "属性值"
+        },
+        "type": {
+          "type": "string",
+          "description": "dump 类型名（可选）"
+        },
+        "dump": {
+          "type": "object",
+          "description": "完整 dump 对象（可选，兜底用）"
+        },
+        "verify": {
+          "type": "boolean"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_set_property_engine",
+    "operation": "node.setProperty.engine",
+    "title": "设置属性（引擎通道）",
+    "description": "通过场景脚本用引擎 API 直接给节点或组件赋值（不进 undo 体系，保存场景后生效）。component 留空表示节点本身；否则传组件类名或 cid。value 支持：普通 JSON 值；{\"__uuid\":\"xxx\"} 绑定节点/组件引用；{\"__vec\":[x,y,z]} 向量；{\"__size\":[w,h]} 尺寸；{\"__color\":[r,g,b,a]} 颜色。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "description": "节点 uuid，留空则用当前选中节点"
+        },
+        "component": {
+          "type": "string",
+          "description": "组件类名或 cid，留空表示节点本身"
+        },
+        "prop": {
+          "type": "string",
+          "description": "属性名"
+        },
+        "value": {
+          "description": "属性值"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "prop"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_set_transform",
+    "operation": "node.setTransform",
+    "title": "3D 变换",
+    "description": "指定位置、欧拉角（度）或四元数及缩放。默认 local，默认提交并回读，dryRun:true 预演。不可表达的世界缩放会拒绝。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "description": "节点 UUID 或从场景根开始的唯一路径"
+        },
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "node 的 UUID 别名"
+        },
+        "space": {
+          "type": "string",
+          "minLength": 1,
+          "description": "坐标系",
+          "enum": [
+            "local",
+            "world"
+          ]
+        },
+        "position": {
+          "type": "object",
+          "description": "位置",
+          "additionalProperties": false,
+          "required": [
+            "x",
+            "y",
+            "z"
+          ],
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "z": {
+              "type": "number"
+            }
+          }
+        },
+        "rotation": {
+          "type": "object",
+          "description": "欧拉角，度",
+          "additionalProperties": false,
+          "required": [
+            "x",
+            "y",
+            "z"
+          ],
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "z": {
+              "type": "number"
+            }
+          }
+        },
+        "quaternion": {
+          "type": "object",
+          "description": "四元数，与 rotation 互斥",
+          "additionalProperties": false,
+          "required": [
+            "x",
+            "y",
+            "z",
+            "w"
+          ],
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "z": {
+              "type": "number"
+            },
+            "w": {
+              "type": "number"
+            }
+          }
+        },
+        "scale": {
+          "type": "object",
+          "description": "缩放",
+          "additionalProperties": false,
+          "required": [
+            "x",
+            "y",
+            "z"
+          ],
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "z": {
+              "type": "number"
+            }
+          }
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "true 只返回变更建议，false 经编辑器消息写入并回读"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "node_snap_ground",
+    "operation": "node.snapGround",
+    "title": "贴合世界地面",
+    "description": "将世界包围盒最低点对齐水平面 groundY + offset。默认预演，dryRun:false 写入。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "description": "节点 UUID 或从场景根开始的唯一路径"
+        },
+        "uuid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "node 的 UUID 别名"
+        },
+        "recursive": {
+          "type": "boolean",
+          "description": "包含子节点，默认 true"
+        },
+        "includeInactive": {
+          "type": "boolean",
+          "description": "包括未激活的网格，默认 false"
+        },
+        "groundY": {
+          "type": "number",
+          "description": "地面世界 Y，默认 0"
+        },
+        "offset": {
+          "type": "number",
+          "description": "附加高度，默认 0"
+        },
+        "dryRun": {
+          "type": "boolean",
+          "description": "true 只返回变更建议，false 经编辑器消息写入并回读"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "prefab_inspect",
+    "operation": "prefab.inspect",
+    "title": "检查预制体",
+    "description": "读取 Prefab 资产或指定场景实例的来源、根节点、嵌套链接和可识别的覆盖。不会保存、应用覆盖或切换文档。",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "asset": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "probe": {
+          "type": "boolean"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      }
+    }
+  },
+  {
+    "name": "prefab_open",
+    "operation": "prefab.open",
+    "title": "打开预制体",
+    "description": "进入预制体编辑模式（等价资源管理器里双击 .prefab）。普通场景下先保存当前场景避免弹窗，再走 asset-db/open-asset 并轮询确认当前编辑文档切换完成。若已处于另一个预制体的编辑模式会直接报错（scene/save-scene 对预制体文档无效、切换可能弹「是否保存」对话框），确认包裹场景无未保存修改时可传 assumeClean=true 跳过检查。注意：scene/open-scene 对 prefab uuid 无效（会被忽略）；scene.open 也不要用——它内部先 load-empty-scene，会产生无标题场景进而弹「保存」对话框。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "预制体 db:// 路径或 uuid"
+        },
+        "saveCurrent": {
+          "type": "boolean",
+          "description": "默认 true"
+        },
+        "assumeClean": {
+          "type": "boolean",
+          "description": "预制体编辑模式下跳过安全检查，默认 false"
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000,
+          "description": "默认 30000"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "preview_capture",
+    "operation": "preview.capture",
+    "title": "截取运行画面",
+    "description": "截取游戏画布或可见整页，包括 3D 画面和 HUD，以 JPEG 图像块返回。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "type": "string",
+          "enum": [
+            "canvas",
+            "page"
+          ]
+        },
+        "maxW": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 4096
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId"
+      ]
+    }
+  },
+  {
+    "name": "preview_input",
+    "operation": "preview.input",
+    "title": "模拟玩家操作",
+    "description": "坐标原点均在左上。canvas 用画布 CSS 像素，normalized 为 [0,1)，buffer 用渲染缓冲区像素，viewport 用窗口 CSS 像素。按顺序报告实际注入步骤。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "click",
+                  "tap",
+                  "move",
+                  "drag",
+                  "wheel",
+                  "key",
+                  "sleep",
+                  "down",
+                  "up"
+                ]
+              },
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "toX": {
+                "type": "number"
+              },
+              "toY": {
+                "type": "number"
+              },
+              "touch": {
+                "type": "boolean"
+              },
+              "key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "press",
+                  "down",
+                  "up"
+                ]
+              },
+              "deltaX": {
+                "type": "number"
+              },
+              "deltaY": {
+                "type": "number"
+              },
+              "ms": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "steps": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 120
+              }
+            }
+          }
+        },
+        "space": {
+          "type": "string",
+          "enum": [
+            "canvas",
+            "normalized",
+            "viewport",
+            "buffer"
+          ]
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "steps"
+      ]
+    }
+  },
+  {
+    "name": "preview_inspect",
+    "operation": "preview.inspect",
+    "title": "检查运行时对象",
+    "description": "按短期 objectId 读取允许的属性、变换、组件名称与场景路径。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "objectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "name",
+              "path",
+              "active",
+              "activeInHierarchy",
+              "layer",
+              "position",
+              "worldPosition",
+              "scale",
+              "eulerAngles",
+              "components",
+              "childCount"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "objectId"
+      ]
+    }
+  },
+  {
+    "name": "preview_metrics",
+    "operation": "preview.metrics",
+    "title": "采样运行性能",
+    "description": "基于浏览器帧时间和可读的 Cocos 设备指标。缺失指标不填零。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 15000
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId"
+      ]
+    }
+  },
+  {
+    "name": "preview_start",
+    "operation": "preview.start",
+    "title": "启动本机预览",
+    "description": "mode 默认 creator，自动查预览端口或指定 url。release/debug 用项目内 build 子目录 dir。creator 的 adapter 默认关闭，debug 自动配对。默认等场景就绪，普通网页可用 waitFor=canvas/page。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "creator",
+            "release",
+            "debug"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dir": {
+          "type": "string",
+          "minLength": 1
+        },
+        "adapter": {
+          "type": "boolean"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 240,
+          "maximum": 4096
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 240,
+          "maximum": 4096
+        },
+        "dpr": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 4
+        },
+        "mobile": {
+          "type": "boolean"
+        },
+        "waitFor": {
+          "type": "string",
+          "enum": [
+            "scene",
+            "canvas",
+            "page"
+          ]
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 90000
+        }
+      },
+      "additionalProperties": false,
+      "required": []
+    }
+  },
+  {
+    "name": "preview_stop",
+    "operation": "preview.stop",
+    "title": "停止本次预览",
+    "description": "关闭指定会话创建的浏览器和临时静态服务。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId"
+      ]
+    }
+  },
+  {
+    "name": "preview_tree",
+    "operation": "preview.tree",
+    "title": "读取运行时节点树",
+    "description": "objectId 或 path 指定子树，受深度和数量限制。记录短期对象 ID，页面或场景切换后失效。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "objectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId"
+      ]
+    }
+  },
+  {
+    "name": "preview_wait",
+    "operation": "preview.wait",
+    "title": "等待运行条件",
+    "description": "condition 可为画布、场景、节点名、日志、项目查询或事件。query 可指定点分字段 path、equals，log 用 name 做文本匹配，event 采用适配器声明。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "condition": {
+          "type": "string",
+          "enum": [
+            "canvas",
+            "scene",
+            "node",
+            "log",
+            "query",
+            "event"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "object",
+          "description": "只接受游戏声明的 JSON 参数"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "equals": {},
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 90000
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "condition"
+      ]
+    }
+  },
+  {
+    "name": "project_set_design_resolution",
+    "operation": "project.setDesignResolution",
+    "title": "设置项目设计分辨率",
+    "description": "设置项目设计分辨率（等价于 项目设置→项目 面板：Editor.Profile.setProject 持久化到 settings/v2/packages/project.json，再发 project/change-design-resolution，scene 扩展监听该广播刷新画布）。width/height 必填（1~8192 整数），fitWidth/fitHeight 缺省沿用当前值；返回回读值与落盘校验结果。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192,
+          "description": "设计分辨率宽，如 720"
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192,
+          "description": "设计分辨率高，如 1280"
+        },
+        "fitWidth": {
+          "type": "boolean",
+          "description": "可选。是否适配宽度，缺省沿用当前值"
+        },
+        "fitHeight": {
+          "type": "boolean",
+          "description": "可选。是否适配高度，缺省沿用当前值"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_capture",
+    "operation": "scene.capture",
+    "title": "场景截图",
+    "description": "默认沿用 Canvas 相机截图；指定 camera 时可在纯 3D 场景离屏截图。指定相机支持 width、height。返回 JPEG 图像块及尺寸，outPath 时只保存到磁盘。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "camera": {
+          "type": "string",
+          "minLength": 1,
+          "description": "相机节点 UUID、唯一路径或相机组件 UUID"
+        },
+        "width": {
+          "type": "number",
+          "description": "相机输出宽度，默认 720"
+        },
+        "height": {
+          "type": "number",
+          "description": "相机输出高度，默认 1280"
+        },
+        "maxW": {
+          "type": "number",
+          "description": "输出图宽上限，原 Canvas 模式默认 768"
+        },
+        "outPath": {
+          "type": "string",
+          "minLength": 1,
+          "description": "可选 JPEG 保存路径"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_close",
+    "operation": "scene.close",
+    "title": "关闭当前场景",
+    "description": "关闭当前场景文档（scene/close-scene）。核心用途：外部直改过 .scene 文件后强制重开——场景文档切走后仍驻留内存（页签缓存），scene.open 对已加载文档只会激活不会重新解析文件，所以「激活目标场景 → scene.close 驱逐 → 改文件 → asset.import 刷新 → scene.open」才能让外部修改生效。有未保存改动时关闭会弹「是否保存」对话框且无法自动处理，本操作先查 query-dirty，脏则直接拒绝（先 scene.save，或确认可丢弃时传 force=true）。预制体编辑模式下 close-scene 无效，直接拒绝。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "force": {
+          "type": "boolean",
+          "description": "默认 false"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_create",
+    "operation": "scene.create",
+    "title": "新建场景",
+    "description": "用 asset-db/new-asset 按编辑器内置模板新建场景，与资源管理器右键「新建 → 场景」同一通道（handler=scene，template=db://internal/default_file_content/scene/scene-2d.scene）。注意：create-asset 传 null 内容在 3.8.8 实测创建的是目录而非场景文件，不要用它建场景。父目录不存在会自动逐级创建。open=true 时创建后 open-scene 并轮询确认切换完成；当前场景是无标题未保存场景时编辑器会弹保存对话框，人工处理后轮询自动继续，超时返回 opened=false 并给提示。预制体编辑模式下 open=true 会先报错拒绝（切换可能弹「是否保存」对话框且无法自动处理），确认包裹场景干净可传 assumeClean=true。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "新场景 db:// 路径，如 db://assets/scenes/helloworld.scene"
+        },
+        "template": {
+          "type": "string",
+          "description": "'2d'（默认）/ 'empty'，或完整模板 db:// 路径"
+        },
+        "open": {
+          "type": "boolean",
+          "description": "创建后是否立即打开，默认 false"
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "同名文件已存在时是否覆盖，默认 false"
+        },
+        "openTimeout": {
+          "type": "number",
+          "description": "等待场景切换超时毫秒，默认 30000"
+        },
+        "assumeClean": {
+          "type": "boolean",
+          "description": "预制体编辑模式下跳过安全检查，默认 false"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_open",
+    "operation": "scene.open",
+    "title": "打开场景",
+    "description": "按 db:// 路径或 uuid 打开指定场景（默认先保存当前场景再切换，saveCurrent=false 可跳过保存）。预制体编辑模式下会先报错拒绝（save-scene 对预制体文档无效、切换可能弹「是否保存」对话框），确认包裹场景干净可传 assumeClean=true，此时跳过保存与 load-empty-scene 直接切换",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "场景资产 db:// 路径或 uuid"
+        },
+        "saveCurrent": {
+          "type": "boolean",
+          "description": "默认 true"
+        },
+        "assumeClean": {
+          "type": "boolean",
+          "description": "预制体编辑模式下跳过安全检查，默认 false"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "预制体模式切换轮询超时毫秒，默认 30000"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_reopen",
+    "operation": "scene.reopen",
+    "title": "重开场景",
+    "description": "保存当前场景后重新打开它，触发场景进程重新导入用户脚本模块（外部写入的 .ts 编译后需要这一步才能在引擎里挂载）",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "verify": {
+          "type": "boolean"
+        },
+        "expect": {
+          "type": "array",
+          "description": "预期节点，例如 [{uuid,parent:\"@root\",components:[\"cc.Camera\"],properties:{\"components.0.fov\":60}}]",
+          "items": {
+            "type": "object",
+            "required": [
+              "uuid"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "uuid": {
+                "type": "string"
+              },
+              "parent": {
+                "type": "string"
+              },
+              "components": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "properties": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_save",
+    "operation": "scene.save",
+    "title": "保存场景",
+    "description": "通过 scene/save-scene 保存当前场景，返回保存结果。预制体编辑模式下会直接报错拒绝（该模式下保存是盲的：query-dirty 恒 false、save-scene 返回 null，还可能堵在「是否保存」对话框上），请先人工保存/关闭预制体页签",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "verify": {
+          "type": "boolean"
+        },
+        "expect": {
+          "type": "array",
+          "description": "预期节点，例如 [{uuid,parent:\"@root\",components:[\"cc.Camera\"],properties:{\"components.0.fov\":60}}]",
+          "items": {
+            "type": "object",
+            "required": [
+              "uuid"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "uuid": {
+                "type": "string"
+              },
+              "parent": {
+                "type": "string"
+              },
+              "components": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "properties": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_script_demo",
+    "operation": "scene.script.demo",
+    "title": "场景脚本通道 · 建节点",
+    "description": "通过场景脚本用引擎 API 在当前场景创建一个节点",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "节点名"
+        },
+        "x": {
+          "type": "number",
+          "description": "x 坐标"
+        },
+        "y": {
+          "type": "number",
+          "description": "y 坐标"
+        },
+        "z": {
+          "type": "number",
+          "description": "z 坐标"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_script_info",
+    "operation": "scene.script.info",
+    "title": "场景脚本通道 · 引擎信息",
+    "description": "通过 scene/execute-scene-script 进入场景进程，读取引擎与场景信息",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_status",
+    "operation": "scene.status",
+    "title": "当前场景状态",
+    "description": "场景是否就绪 / 是否有未保存改动 / 根节点 / 选中节点",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "scene_tree",
+    "operation": "scene.tree",
+    "title": "场景节点树",
+    "description": "读取当前场景的完整节点树（节点名 / uuid / 组件 / 坐标）",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "root": {
+          "type": "string"
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "structured": {
+          "type": "boolean"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      }
+    }
+  },
+  {
+    "name": "scene_validate",
+    "operation": "scene.validate",
+    "title": "校验场景及引用",
+    "description": "只读扫描节点、组件标识、重复名称及预期的层级、组件和属性（引用值用 {uuid}，未指定的业务引用不作推断）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "type": "string"
+        },
+        "expect": {
+          "type": "array",
+          "description": "预期节点，例如 [{uuid,parent:\"@root\",components:[\"cc.Camera\"],properties:{\"components.0.fov\":60}}]",
+          "items": {
+            "type": "object",
+            "required": [
+              "uuid"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "uuid": {
+                "type": "string"
+              },
+              "parent": {
+                "type": "string"
+              },
+              "components": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "properties": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "scanAssets": {
+          "type": "boolean"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "script_create",
+    "operation": "script.create",
+    "title": "创建脚本",
+    "description": "在 assets 下创建一个 TypeScript 脚本（自动挂 ccclass），并等待它被 Creator 编译注册，返回 cid",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "脚本路径，如 db://assets/scripts/Player.ts"
+        },
+        "className": {
+          "type": "string",
+          "description": "类名，默认取文件名"
+        },
+        "properties": {
+          "type": "array",
+          "description": "属性声明数组",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "default": {}
+            }
+          }
+        },
+        "body": {
+          "type": "string",
+          "description": "额外的类体代码"
+        },
+        "imports": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "额外的 import 语句，逐行原样插入到 cc import 之后"
+        },
+        "overwrite": {
+          "type": "boolean",
+          "description": "同名文件已存在时是否覆盖"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "script_list",
+    "operation": "script.list",
+    "title": "列出脚本组件",
+    "description": "列出编辑器里已注册的全部组件（内置 + 用户脚本），带 cid / path / assetUuid",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "match": {
+          "type": "string"
+        },
+        "verify": {
+          "type": "boolean"
+        },
+        "guard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projectId",
+            "sceneUuid",
+            "editorSession",
+            "documentId"
+          ],
+          "properties": {
+            "projectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sceneUuid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "editorSession": {
+              "type": "string",
+              "minLength": 1
+            },
+            "documentId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "description": "复制 scene_status 返回的 guard；编辑器重载或文档切换时拒绝旧目标。"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]

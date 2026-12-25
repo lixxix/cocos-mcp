@@ -188,6 +188,11 @@ function renderUpdateState(elements: PanelElements, result: any): void {
     const text = elements.updateStatusText;
     const btnApply = elements.btnApplyUpdate as HTMLButtonElement | null;
     if (!text) return;
+    if (result?.localOnly) {
+        text.textContent = 'v' + result.current + ' · 本地定制版，使用本地安装包升级';
+        if (btnApply) btnApply.disabled = true;
+        return;
+    }
 
     const suffix = result && result.cached ? '（1 小时内缓存）' : '';
     if (result && result.ok) {
