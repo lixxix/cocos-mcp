@@ -2,7 +2,7 @@
     "$schema": "./@types/schema/package/index.json",
     "package_version": 2,
     "name": "cocos-mcp",
-    "version": "1.1.0",
+    "version": "1.2.2",
     "author": "lixxix",
     "editor": ">=3.8.8",
     "update": {
@@ -74,6 +74,10 @@
             ]
         },
         "messages": {
+            "preset-state": { "methods": ["presetState"] },
+            "preset-save": { "methods": ["presetSave"] },
+            "preset-delete": { "methods": ["presetDelete"] },
+            "preset-apply": { "methods": ["presetApply"] },
             "open-panel": {
                 "methods": [
                     "openPanel"
@@ -120,13 +124,6 @@
                 ],
                 "public": true,
                 "description": "查询 mcp-server 运行状态：是否运行、端口、端点地址、pid、最近输出"
-            },
-            "agents-md-write": {
-                "methods": [
-                    "agentsMdWrite"
-                ],
-                "public": true,
-                "description": "把扩展内 mcp-server/conventions.md 设计规范写入项目根 AGENTS.md（锚点幂等合并），返回 { ok, file, action, bytes }"
             },
             "check-update": {
                 "methods": [

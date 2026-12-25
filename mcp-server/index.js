@@ -36,6 +36,8 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
+const { BUILTIN_TOOLS, toToolName, authorizeBatch, disabled } = require('./tool-catalog');
+const { createCatalog, ToolSession } = require('./tool-updates');
 
 const argv = process.argv.slice(2);
 
@@ -66,8 +68,6 @@ const HTTP_PORT = parseInt(argValue('--port') || process.env.COCOS_MCP_PORT || '
 const HTTP_PATH = normalizePath(process.env.COCOS_MCP_PATH || '/mcp');
 const AUTH_TOKEN = process.env.COCOS_MCP_TOKEN || '';
 
-/** 会话空闲超过该时长即过期（毫秒） */
-const SESSION_IDLE_MS = 60 * 60 * 1000;
 /** 请求体大小上限 */
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
@@ -104,13 +104,17 @@ function logError(...args) {
 
 function readBridgeFile() {
     try {
-        return JSON.parse(fs.readFileSync(BRIDGE_FILE, 'utf8'));
+        const bridge = JSON.parse(fs.readFileSync(BRIDGE_FILE, 'utf8'));
+        if (!Number.isInteger(bridge?.port) || bridge.port < 1 || bridge.port > 65535 ||
+            typeof bridge.token !== 'string' || !bridge.token ||
+            (bridge.projectPath !== undefined && typeof bridge.projectPath !== 'string')) return null;
+        return bridge;
     } catch (e) {
         return null;
     }
 }
 
-function bridgeRequest(method, urlPath, body, bridge = readBridgeFile()) {
+function bridgeRequest(method, urlPath, body, bridge = readBridgeFile(), signal) {
     return new Promise((resolve, reject) => {
         if (!bridge) {
             reject(new Error(
@@ -132,6 +136,7 @@ function bridgeRequest(method, urlPath, body, bridge = readBridgeFile()) {
             path: urlPath,
             method,
             headers,
+            signal,
         }, (res) => {
             const chunks = [];
             res.on('error', reject);
@@ -157,6 +162,8 @@ function bridgeRequest(method, urlPath, body, bridge = readBridgeFile()) {
         req.on('error', (e) => reject(new Error(`无法连接扩展桥 http://127.0.0.1:${bridge.port}：${e.message}`)));
         if (urlPath === '/health') {
             req.setTimeout(2000, () => req.destroy(new Error('健康检查超时')));
+        } else if (urlPath === '/ops' || urlPath.startsWith('/tools-version?')) {
+            req.setTimeout(urlPath === '/ops' ? 4000 : 25000, () => req.destroy(new Error('工具清单请求超时')));
         } else {
             req.setTimeout(120000, () => req.destroy(new Error('扩展桥超时，操作结果未知，请先回读状态')));
         }
@@ -190,29 +197,6 @@ async function getBridgeStatus() {
 
 // ---------------------------------------------------------------- 工具
 
-/** 始终存在的诊断工具（不依赖扩展桥） */
-const BUILTIN_TOOLS = [
-    {
-        name: 'bridge_status',
-        description: '查询 Cocos MCP 桥接状态（端口、进程、代码版本、端口文件路径），用于排查编辑器是否就绪',
-        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    },
-    {
-        name: 'conventions',
-        description: 'Cocos Creator 3.8 开发规范（核心原则/节点引用/节点层级/预制体划分/事件通信/UI布局适配：内置模板与Widget·Layout/交付要求/MCP坑位）。在编写或修改任何 Cocos 代码、搭节点层级、拆预制体之前必须先调用本工具阅读规范；可传 section 只取标题匹配的小节（如 prefab、事件、layout、坑位）',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                section: {
-                    type: 'string',
-                    description: '可选。只返回标题匹配该关键词的小节（如 "prefab"、"事件"），不传返回全文',
-                },
-            },
-            additionalProperties: false,
-        },
-    },
-];
-
 /** 规范文档全文（conventions.md 与本文件同目录） */
 function readConventions() {
     const file = path.join(__dirname, 'conventions.md');
@@ -241,39 +225,28 @@ function pickConventionsSection(fullText, keyword) {
     return hits.map((b) => b.body.join('\n').trimEnd()).join('\n\n');
 }
 
+const sessions = new Map();
+const stdioSession = new ToolSession(0);
+const catalog = createCatalog({
+    file: BRIDGE_FILE,
+    // Explicit bridge overrides are also used by standalone clients outside a project.
+    project: process.env.COCOS_MCP_BRIDGE ? process.env.COCOS_MCP_PROJECT : PROJECT_DIR,
+    readBridge: readBridgeFile,
+    request: bridgeRequest,
+    warn: logError,
+    onChange(generation) {
+        if (MODE === 'stdio') stdioSession.notify(generation);
+        else for (const [id, session] of sessions) {
+            if (session.expired()) sessions.delete(id);
+            else session.notify(generation);
+        }
+    },
+});
 
-/** op 名 -> tool 名：scene.tree -> scene_tree，node.listComponents -> node_list_components */
-function toToolName(opName) {
-    return opName
-        .replace(/\./g, '_')
-        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-        .toLowerCase();
-}
-
-/** 拉取扩展的操作目录 */
-async function fetchOps() {
-    const res = await bridgeRequest('GET', '/ops');
-    return Array.isArray(res.ops) ? res.ops : [];
-}
-
-/** 组装 tools/list 的结果 */
-async function listTools() {
-    const tools = BUILTIN_TOOLS.slice();
-    let ops = [];
-    try {
-        ops = await fetchOps();
-    } catch (e) {
-        logError('拉取操作目录失败：', e && e.message ? e.message : e);
-        return tools;
-    }
-    for (const op of ops) {
-        tools.push({
-            name: toToolName(op.name),
-            description: `${op.title}：${op.description}`,
-            inputSchema: op.schema || { type: 'object', properties: {} },
-        });
-    }
-    return tools;
+async function listTools(session) {
+    const snapshot = await catalog.refresh();
+    if (session) session.listed = snapshot.generation;
+    return snapshot.tools;
 }
 
 /** 文本保留操作元数据，客户端可通过 imageContentIndex 找到对应的 MCP 图像块。 */
@@ -300,6 +273,15 @@ function operationToolResult(result) {
 
 /** 调用一个 tool */
 async function callTool(name, args) {
+    const { ops, builtins, bridge } = await catalog.refresh();
+    const op = ops.find((item) => toToolName(item.name) === name);
+    try {
+        if (!op && !builtins.includes(name)) throw disabled();
+        if (op?.name === 'batch.run') authorizeBatch(args?.items, ops);
+    } catch (e) {
+        return operationToolResult({ ok: false, error: e.message, data: e.data });
+    }
+
     if (name === 'bridge_status') {
         const payload = await getBridgeStatus();
         return {
@@ -331,22 +313,15 @@ async function callTool(name, args) {
         };
     }
 
-    const ops = await fetchOps();
-    const op = ops.find((item) => toToolName(item.name) === name);
-    if (!op) {
-        return {
-            content: [{ type: 'text', text: `未知工具：${name}` }],
-            isError: true,
-        };
-    }
-
-    const result = await bridgeRequest('POST', '/op', { op: op.name, params: args || {} });
+    // Pin this operation to the same editor instance that supplied the catalog.
+    // The bridge rechecks permissions immediately before execution.
+    const result = await bridgeRequest('POST', '/op', { op: op.name, params: args || {} }, bridge);
     return operationToolResult(result);
 }
 
 // ---------------------------------------------------------------- MCP 协议
 
-async function dispatch(message) {
+async function dispatch(message, session) {
     const params = message.params || {};
     switch (message.method) {
         case 'initialize': {
@@ -356,14 +331,14 @@ async function dispatch(message) {
                 : DEFAULT_PROTOCOL_VERSION;
             return {
                 protocolVersion,
-                capabilities: { tools: { listChanged: false } },
+                capabilities: { tools: { listChanged: true } },
                 serverInfo: SERVER_INFO,
             };
         }
         case 'ping':
             return {};
         case 'tools/list':
-            return { tools: await listTools() };
+            return { tools: await listTools(session) };
         case 'tools/call':
             return await callTool(params.name, params.arguments || {});
         case 'resources/list':
@@ -377,20 +352,16 @@ async function dispatch(message) {
 
 // ---------------------------------------------------------------- 会话管理（HTTP）
 
-/** sessionId -> { createdAt, lastUsedAt } */
-const sessions = new Map();
-
-function createSession() {
-    const id = crypto.randomUUID();
-    sessions.set(id, { createdAt: Date.now(), lastUsedAt: Date.now() });
-    return id;
+function closeSession(id) {
+    sessions.get(id)?.close();
+    sessions.delete(id);
 }
 
 /** 会话有效则刷新活跃时间并返回 true；不存在或已过期返回 false */
 function touchSession(id) {
     const session = sessions.get(id);
     if (!session) return false;
-    if (Date.now() - session.lastUsedAt > SESSION_IDLE_MS) {
+    if (session.expired()) {
         sessions.delete(id);
         return false;
     }
@@ -398,10 +369,13 @@ function touchSession(id) {
     return true;
 }
 
-function cleanExpiredSessions() {
+function maintainSessions() {
     const now = Date.now();
     for (const [id, session] of sessions) {
-        if (now - session.lastUsedAt > SESSION_IDLE_MS) sessions.delete(id);
+        if (session.expired(now)) sessions.delete(id);
+        else for (const stream of session.streams) {
+            if (!stream.destroyed && !stream.writableEnded) stream.write(': keep-alive\n\n');
+        }
     }
 }
 
@@ -505,14 +479,15 @@ async function handlePost(req, res, rawBody) {
     // 实测多数客户端（ZCode）拿到 404 后并不会重新 initialize，而是拿着旧 id 反复重试，
     // 拒绝只会让会话永久卡死；session 仅用于空闲回收，不承载安全语义。
     const hasInitialize = messages.some((item) => item && item.method === 'initialize');
-    if (!hasInitialize) {
-        const sessionId = headerValue(req, 'mcp-session-id');
+    const sessionId = hasInitialize ? crypto.randomUUID() : headerValue(req, 'mcp-session-id');
+    if (hasInitialize) sessions.set(sessionId, new ToolSession(catalog.generation));
+    else {
         if (!sessionId) {
             httpError(res, 400, null, JSON_RPC_ERROR.INVALID_REQUEST, '缺少 Mcp-Session-Id 请求头，请先调用 initialize 建立会话');
             return;
         }
         if (!touchSession(sessionId)) {
-            sessions.set(sessionId, { createdAt: Date.now(), lastUsedAt: Date.now() });
+            sessions.set(sessionId, new ToolSession(catalog.generation));
             logError(`会话 ${sessionId} 不存在或已过期，已原地复活`);
         }
     }
@@ -531,9 +506,9 @@ async function handlePost(req, res, rawBody) {
         // notification（没有 id）不需要回包
         if (item.id === undefined || item.id === null) continue;
         try {
-            const result = await dispatch(item);
+            const result = await dispatch(item, sessions.get(sessionId));
             responses.push({ jsonrpc: '2.0', id: item.id, result });
-            if (item.method === 'initialize') newSessionId = createSession();
+            if (item.method === 'initialize') newSessionId = sessionId;
         } catch (e) {
             const code = e instanceof RpcError ? e.code : JSON_RPC_ERROR.INTERNAL;
             responses.push({
@@ -560,8 +535,24 @@ function handleDelete(req, res) {
         httpError(res, 400, null, JSON_RPC_ERROR.INVALID_REQUEST, '缺少 Mcp-Session-Id 请求头');
         return;
     }
-    sessions.delete(sessionId);
+    closeSession(sessionId);
     writeEmpty(res, 200);
+}
+
+function handleGet(req, res) {
+    const acceptsEvents = (req.headers.accept || '').split(',').some(entry =>
+        /^\s*text\/event-stream\s*(?:;|$)/i.test(entry) && !/;\s*q=0(?:\.0*)?\s*(?:;|$)/i.test(entry));
+    // Existing process probes must not open a persistent connection.
+    if (req.method !== 'GET' || !acceptsEvents) {
+        writeEmpty(res, 405, { Allow: 'GET, POST, DELETE, OPTIONS' });
+        return;
+    }
+    const id = headerValue(req, 'mcp-session-id');
+    if (!id || !touchSession(id)) {
+        httpError(res, id ? 404 : 400, null, JSON_RPC_ERROR.INVALID_REQUEST, '请先建立有效的 MCP 会话');
+        return;
+    }
+    sessions.get(id).subscribe(res, catalog.generation);
 }
 
 function startHttp() {
@@ -603,8 +594,7 @@ function startHttp() {
                 }
 
                 if (req.method === 'GET' || req.method === 'HEAD') {
-                    // 没有服务端主动推送的场景（无 listChanged / 通知），按规范以 405 告知不支持 GET 流
-                    writeEmpty(res, 405, { Allow: 'POST, DELETE, OPTIONS' });
+                    handleGet(req, res);
                     return;
                 }
 
@@ -637,6 +627,7 @@ function startHttp() {
     });
 
     server.listen(HTTP_PORT, HTTP_HOST, () => {
+        catalog.start();
         const address = server.address();
         const port = typeof address === 'object' && address ? address.port : HTTP_PORT;
         for (const host of ['localhost', '127.0.0.1', '[::1]']) {
@@ -649,16 +640,18 @@ function startHttp() {
         if (bridge) {
             httpLog(`桥端口记录: http://127.0.0.1:${bridge.port}（pid ${bridge.pid}，用 bridge_status 探活）`);
         } else {
-            httpLog('未找到桥端口文件；桥就绪前 tools/list 仅返回内置工具');
+            httpLog('未找到桥端口文件；权限清单确认前暂停工具调用');
         }
         if (AUTH_TOKEN) httpLog('鉴权      : 已开启（Authorization: Bearer ***）');
     });
 
-    // 定期清理过期会话；unref 不阻止进程退出
-    setInterval(() => cleanExpiredSessions(), 10 * 60 * 1000).unref();
+    const keepalive = setInterval(maintainSessions, 15000).unref();
 
     const shutdown = () => {
         httpLog('收到退出信号，正在关闭…');
+        clearInterval(keepalive);
+        catalog.stop();
+        for (const id of sessions.keys()) closeSession(id);
         server.close(() => process.exit(0));
         // 兜底：连接未及时断开也强制退出
         setTimeout(() => process.exit(0), 1500).unref();
@@ -674,10 +667,15 @@ function send(payload) {
 }
 
 async function handleMessage(message) {
+    // Some older clients jump directly from initialize to tools/list.
+    if (message.method === 'notifications/initialized' || message.method === 'tools/list') {
+        stdioSession.send = send;
+        stdioSession.notify(catalog.generation);
+    }
     // notification（没有 id）不需要回包
     if (message.id === undefined || message.id === null) return;
     try {
-        const result = await dispatch(message);
+        const result = await dispatch(message, stdioSession);
         send({ jsonrpc: '2.0', id: message.id, result });
     } catch (e) {
         const code = e instanceof RpcError ? e.code : JSON_RPC_ERROR.INTERNAL;
@@ -691,6 +689,7 @@ async function handleMessage(message) {
 }
 
 function startStdio() {
+    catalog.start();
     let buffer = '';
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (chunk) => {
@@ -712,7 +711,10 @@ function startStdio() {
             index = buffer.indexOf('\n');
         }
     });
-    process.stdin.on('end', () => process.exit(0));
+    process.stdin.on('end', () => {
+        catalog.stop();
+        process.exit(0);
+    });
     logError(`stdio 模式已启动，项目目录 ${PROJECT_DIR}，桥端口文件 ${BRIDGE_FILE}`);
 }
 
@@ -734,6 +736,7 @@ async function selfCheck() {
     console.log('健康检查  :', JSON.stringify(status.health));
 
     const tools = await listTools();
+    console.log('工具定义（紧凑 JSON）:', Buffer.byteLength(JSON.stringify(tools), 'utf8'), '字节');
     console.log(`\n工具列表（${tools.length} 个）：`);
     for (const tool of tools) {
         console.log(`  - ${tool.name}`);

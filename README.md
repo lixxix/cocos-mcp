@@ -1,6 +1,8 @@
 # cocos-mcp
 
-**1.1.0 本地版**　面向 Creator 3.8.8。查看 [完整使用指南](GUIDE.md)、[全部 63 项工具参数](mcp-server/tools.json) 与 [运行调试示例](browser/README.md)。包含项目与场景校验、3D 编辑、浏览器预览及 Web Mobile 双包构建。
+**1.2.2 本地版**　面向 Creator 3.8.8。查看 [工具预设与使用指南](GUIDE.md)、[全部 63 项工具参数](mcp-server/tools.json) 与 [运行调试示例](browser/README.md)。
+
+控制台提供完整模式、基础检查、2D 开发、3D 开发、运行调试、构建验收六套预设。首次保留全部工具。切换前预览工具数、定义大小及缩减比例，点击「应用」后立即限制新调用。服务通过 HTTP 和 stdio 通知客户端刷新。客户端仍缓存旧列表时可手动刷新或重连。
 
 [English](./README.en.md) | 简体中文
 
@@ -13,7 +15,6 @@ MCP 协议为手写实现（JSON-RPC 2.0），零第三方 SDK 依赖；默认 S
 - **编辑器工具**支持场景树查询、场景新建 / 打开预制体、节点增删移动、组件挂载、引用绑定（等价属性检查器拖拽，支持嵌套 prefab 与批量）、预制体保存、TS 脚本创建、资源导入 / 删除、场景截图、项目设计分辨率和批量执行（参数可引用前项结果）。
 - **消息通道优先**：操作走 `Editor.Message`，进编辑器 undo / dirty 体系，可正常保存进 scene / prefab；
 - **进程托管**：面板一键启动 / 停止 MCP Server 子进程，扩展重载时自动回收；
-- **AI 协作规范注入**：一键把设计规范写入项目根 `AGENTS.md`（锚点幂等合并，不碰用户内容），AI 助手会话自动读取；MCP 侧同步提供 `conventions` 工具；
 - **安全默认**：MCP 端点与内部桥只监听 `127.0.0.1`，桥使用随机端口 + 随机 Bearer token，可选 `COCOS_MCP_TOKEN` 静态鉴权。
 
 ## 环境要求与安装
@@ -57,12 +58,15 @@ ZCode / Claude Code 风格配置：
 
 ### 面板功能
 
+- **工具预设**支持搜索、勾选、另存、重命名和删除。共享预设由本机各工程共用，每个工程单独确认更新。禁用的工具不能直接调用，也不能在批次中执行。工具定义缩减百分比按紧凑 JSON 字节计算，实际 token 消耗取决于客户端和模型。
+
 - **MCP Server 卡片**：启动 / 停止 / 自定义端口，显示端点地址与 pid；编辑器重启后遗留的实例会被识别为「外部实例」；
-- **「写入 AGENTS.md」**：把规范源 `mcp-server/conventions.md` 幂等写入当前项目根 `AGENTS.md`；
 - **版本与更新** 显示当前本地版版本，通过已校验的本地包升级。
 - **「重载扩展」**：改完扩展代码后一键重载，等价于扩展管理器停用再启用。
 
 ## 工具一览
+
+下表列出完整模式。当前可用工具以客户端重新请求的 `tools/list` 为准。
 
 <!-- tool-catalog:start -->
 
@@ -113,11 +117,12 @@ scene / asset-db（Cocos Creator）
 | `source/operations.ts` | 操作目录：全部能力的定义（名称 / Schema / 执行），一个 op 对应一个 MCP tool |
 | `source/bridge.ts` | 本地 HTTP 桥：随机端口 + 随机 token，把工具调用转成 operations 执行 |
 | `source/mcp-process.ts` | mcp-server 子进程的启动 / 停止 / 状态 / 探活 |
-| `source/agents-md.ts` | 把 conventions.md 规范幂等写入项目根 AGENTS.md |
 | `source/main.ts` | 扩展主进程，消息入口 |
 | `source/scene.ts` | 场景脚本（引擎通道：引擎 API、截图） |
 | `source/panels/default/` | 控制台面板 |
-| `mcp-server/index.js` | MCP Server：协议实现 + 工具路由，不依赖扩展也能起进程（无桥时仅内置工具可用） |
+| `mcp-server/index.js` | MCP 服务、工具路由和列表变更通知 |
+| `mcp-server/tool-catalog.js`、`presets.json` | 工具定义与内置组合 |
+| `source/preset-store.ts`、`source/preset-runtime.ts` | 共享配置、项目选择与工具权限 |
 
 ## 安全
 
@@ -138,4 +143,4 @@ npm test             # 编译、检查工具表是否同步，并运行回归测
 - 改 `source/operations.ts`：桥按调用热加载最新 dist，无需重载扩展；
 - 改主进程 / 面板 / 场景脚本：在面板点「重载扩展」；
 - 改 `mcp-server/index.js`：用 `mcp_restart` 工具或面板重启进程；
-- 自检：`node mcp-server/index.js --check`（打印传输模式、桥状态与完整工具列表）。
+- 自检可运行 `node mcp-server/index.js --check`，查看当前预设实际暴露的工具。

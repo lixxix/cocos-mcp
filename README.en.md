@@ -1,6 +1,8 @@
 # cocos-mcp
 
-**Local 1.1.0 release for Creator 3.8.8.** See the [63 tool schemas](mcp-server/tools.json), [operations guide](GUIDE.md) and [browser examples](browser/README.md). Includes guarded edits, 3D tools, isolated local browser sessions and separate Web Mobile test and production builds.
+**Local 1.2.2 release for Creator 3.8.8.** See the [63 tool schemas](mcp-server/tools.json), [operations guide](GUIDE.md) and [browser examples](browser/README.md).
+
+The console offers six [presets](mcp-server/presets.json). Full mode starts with 63 tools. Inspection enables 12, 2D development 30, 3D development 36, runtime debugging 15, and build verification 7. Preview the tool count, compact JSON size and reduction relative to Full mode. These byte counts describe tool definitions. Token usage depends on the client and model.
 
 English | [简体中文](./README.md)
 
@@ -13,7 +15,6 @@ The MCP protocol (JSON-RPC 2.0) is hand-written with zero third-party SDKs. Stre
 - **Editor tools** cover scene queries and creation, node editing, component attachment, Inspector-style reference binding in nested prefabs and batches, prefab saving, TypeScript script creation, asset import and deletion, scene capture, and project design resolution. Batch parameters can reference earlier results.
 - **Message channel first**: operations go through `Editor.Message` and enter the editor's undo / dirty system, so they persist into scenes / prefabs normally;
 - **Process management**: start / stop the mcp-server child process from the panel; it is recycled when the extension reloads;
-- **AI conventions injection**: one click writes the design guideline into the project root `AGENTS.md` (idempotent anchor merge, user content untouched); a matching `conventions` tool is exposed over MCP;
 - **Secure defaults**: both the MCP endpoint and the internal bridge listen on `127.0.0.1` only; the bridge uses a random port + random Bearer token; optional `COCOS_MCP_TOKEN` static auth.
 
 ## Requirements and installation
@@ -57,12 +58,16 @@ Set `COCOS_MCP_TOKEN=<random-string>` before starting, then add to the client co
 
 ### Panel
 
+- **Tool presets.** Select a preset and choose Apply. The new list takes effect immediately for direct calls and batch items. A disabled item rejects the whole batch before execution. HTTP and stdio clients can refresh on a list-change notification. Refresh manually or reconnect if the list stays stale.
+- **Manage.** Search, select tools, save a copy, rename or delete a shared preset. The local user library lives in `~/.cocos-mcp/presets.json`. Each project keeps its confirmed copy in `profiles/cocos-mcp/active.json` until someone explicitly applies an update. Deleting a shared preset preserves that copy.
+
 - **MCP Server card**: start / stop / custom port, shows endpoint and pid; instances left over from an editor restart are reported as external;
-- **Write AGENTS.md**: idempotently writes `mcp-server/conventions.md` into the project root `AGENTS.md`;
 - **Version & Update** displays the local release version and points to local upgrades.
 - **Reload Extension**: one-click reload after changing extension code.
 
 ## Tool Overview
+
+This is the full catalog. Use `tools/list` for the active project's current tools.
 
 <!-- tool-catalog:start -->
 
@@ -113,11 +118,12 @@ scene / asset-db (Cocos Creator)
 | `source/operations.ts` | Operation catalog: every capability (name / schema / run); one op maps to one MCP tool |
 | `source/bridge.ts` | Local HTTP bridge: random port + token, translates tool calls into operations |
 | `source/mcp-process.ts` | Start / stop / status / probe of the mcp-server child process |
-| `source/agents-md.ts` | Idempotently writes the conventions guideline into the project root AGENTS.md |
 | `source/main.ts` | Extension main process, message entry |
 | `source/scene.ts` | Scene script (engine channel: engine APIs, capture) |
 | `source/panels/default/` | Console panel |
-| `mcp-server/index.js` | MCP server: protocol implementation + tool routing; runs without the bridge (built-in tools only) |
+| `mcp-server/index.js` | MCP transport, routing and list-change notifications |
+| `mcp-server/tool-catalog.js` and `presets.json` | Tool definitions and built-in combinations |
+| `source/preset-store.ts` and `source/preset-runtime.ts` | Shared library, project settings and tool access checks |
 
 ## Security
 
@@ -138,4 +144,4 @@ npm test             # Compile, check the tool tables, and run the regression te
 - Changed `source/operations.ts`: the bridge hot-loads the latest dist per call — no extension reload needed;
 - Changed main process / panel / scene script: click "Reload Extension" in the panel;
 - Changed `mcp-server/index.js`: use the `mcp_restart` tool or restart from the panel;
-- Self-check: `node mcp-server/index.js --check` (prints transport mode, bridge status and the full tool list).
+- Run `node mcp-server/index.js --check` to see the active tool list.

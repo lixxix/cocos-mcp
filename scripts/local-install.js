@@ -8,6 +8,12 @@ const { randomUUID, createHash } = require('node:crypto');
 const { files, safePath, inside } = require('./lib/artifacts');
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const current = (f) => (fs.existsSync(f) ? digest(fs.readFileSync(f)) : null);
+// Only retire unmodified copies of the former writer inside the extension.
+// The user's project-level AGENTS.md is never an installation target.
+const retired = {
+    'source/agents-md.ts': '1e12515a83a929101d3edc1730562ed2aeffa6186af595f06dd071478dceb473',
+    'dist/agents-md.js': '3c86eddabfc5fb32dc180a53bb179287d5063680c4174334e23e80a887a95e42',
+};
 function paths(project) {
     project = fs.realpathSync(project);
     const pkg = JSON.parse(fs.readFileSync(safePath(project, 'package.json'), 'utf8'));
@@ -37,6 +43,13 @@ function review(project, source = path.join(__dirname, '..')) {
         const before = current(safePath(target, name)),
             after = current(safePath(source, name));
         if (before !== after) changes.push({ name, before, after });
+    }
+    for (const [name, original] of Object.entries(retired)) {
+        const file = safePath(target, name);
+        if (names.includes(name) || !fs.existsSync(file)) continue;
+        const bytes = fs.readFileSync(file);
+        if (digest(bytes.toString('utf8').replace(/\r\n/g, '\n')) === original)
+            changes.push({ name, before: digest(bytes), after: null });
     }
     changes.sort((a, b) => Number(a.name === 'package.json') - Number(b.name === 'package.json'));
     return {

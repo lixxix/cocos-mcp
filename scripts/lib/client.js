@@ -2,6 +2,7 @@
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
+const { EventEmitter } = require('node:events');
 
 function connect(project) {
     const child = spawn(process.execPath, [path.join(__dirname, '../../mcp-server/index.js'), '--stdio'], {
@@ -16,8 +17,18 @@ function connect(project) {
     const input = createInterface({ input: child.stdout });
     let next = 0;
     const pending = new Map();
+    const events = new EventEmitter();
+    let tools = [];
+    let closed = false;
     input.on('line', (line) => {
         const reply = JSON.parse(line);
+        if (reply.method === 'notifications/tools/list_changed' && reply.id === undefined) {
+            if (!closed) {
+                events.emit('toolsChanged', reply);
+                if (!closed) listTools().catch(error => events.emit('refreshError', error));
+            }
+            return;
+        }
         const op = pending.get(reply.id);
         if (!op) return;
         pending.delete(reply.id);
@@ -26,12 +37,14 @@ function connect(project) {
         else op.resolve(reply.result);
     });
     child.on('exit', () => {
+        closed = true;
         for (const o of pending.values()) {
             clearTimeout(o.timer);
             o.reject(Error('MCP exited'));
         }
     });
     function request(method, params) {
+        if (closed) return Promise.reject(Error('MCP exited'));
         const id = ++next;
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
@@ -52,19 +65,33 @@ function connect(project) {
             } catch {}
             throw Object.assign(Error(name + ' ' + text.slice(0, 1500)), { data });
         }
+        if (name === 'conventions') return text;
         const details = JSON.parse(text);
         const data = details.data ?? details;
         if (result.content[1]?.type === 'image') data.jpeg = Buffer.from(result.content[1].data, 'base64');
         return data;
     }
+    async function listTools() {
+        const result = await request('tools/list', {});
+        tools = result.tools;
+        return tools;
+    }
     async function ready() {
         await request('initialize', {
             protocolVersion: '2025-06-18',
             capabilities: {},
-            clientInfo: { name: 'mcp-local-acceptance', version: '1.1.0' },
+            clientInfo: { name: 'mcp-local-acceptance', version: require('../../package.json').version },
         });
-        return (await request('tools/list', {})).tools;
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+        return listTools();
     }
-    return { call, ready, close: () => child.stdin.end() };
+    return {
+        call, ready, listTools, events,
+        get tools() { return tools; },
+        close() {
+            closed = true;
+            child.stdin.end();
+        },
+    };
 }
 module.exports = { connect };

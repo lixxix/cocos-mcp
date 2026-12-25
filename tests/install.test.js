@@ -24,6 +24,8 @@ test('failed local upgrades restore earlier files and protect changes made durin
     }
     fs.writeFileSync(path.join(p, 'package.json'), JSON.stringify({ creator: { version: '3.8.8' } }));
     fs.writeFileSync(path.join(src, 'dist/new.js'), 'new');
+    const editedWriter = path.join(old, 'dist/agents-md.js');
+    fs.writeFileSync(editedWriter, 'local edits');
     const main = path.join(old, 'dist/main.js');
     const { fingerprint } = review(p, src);
     assert.throws(() => apply(p, 'other', src));
@@ -37,6 +39,7 @@ test('failed local upgrades restore earlier files and protect changes made durin
     assert.equal(fs.readFileSync(main, 'utf8'), 'old');
     assert(!fs.existsSync(path.join(old, 'dist/new.js')));
     const id = apply(p, fingerprint, src).backupId;
+    assert.equal(fs.readFileSync(editedWriter, 'utf8'), 'local edits');
     fs.writeFileSync(main, 'human');
     assert.throws(() => restore(p, id), /人工/);
     assert.equal(fs.readFileSync(main, 'utf8'), 'human');

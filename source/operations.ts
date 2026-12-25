@@ -36,6 +36,8 @@ const SCENE = 'scene';
 const ASSET_DB = 'asset-db';
 const retryOnly=Symbol('only-verify-previous-write');
 const inspectOnly=Symbol('only-plan-write');
+// This callback can only be supplied by the local bridge. It cannot be set in JSON.
+const batchPolicy = Symbol('batch-policy');
 
 export interface OperationDefinition {
     /** 操作名，形如 scene.tree */
@@ -2717,6 +2719,7 @@ const batchRun: OperationDefinition = {
             throw new Error('stopOnError 必须为布尔值');
         }
         const stopOnError = params.stopOnError !== false;
+        const checkStep = (params as any)[batchPolicy] as ((op: string, index: number) => void) | undefined;
         const managed=params.operationId!==undefined;
         if(params.rollbackOnError&&(managed||items.some(item=>mutates(String(item?.op||''))&&!['node.move','node.setProperty'].includes(item?.op))))
             throw new Error('rollbackOnError 仅适用于未启用 operationId 的普通节点属性批次');
@@ -2741,6 +2744,7 @@ const batchRun: OperationDefinition = {
             try {
                 if (!op) throw new Error('缺少 op');
                 if (op === 'batch.run') throw new Error('batch.run 不允许嵌套');
+                checkStep?.(op, index);
                 const unknown = Object.keys(item).find((key) => key !== 'op' && key !== 'params');
                 if (unknown !== undefined) throw new Error(`批处理项不识别字段 ${unknown}，请使用 op 和 params`);
                 const itemParams = item.params===undefined?{}:resolveResultRefs(item.params,results);
@@ -2770,6 +2774,8 @@ const batchRun: OperationDefinition = {
                         const value=await snapshotProperty(read);
                         snapshots.push({index,param:prop,value,document});
                     }
+                    // Journal checks / rollback snapshots may have yielded to a preset change.
+                    checkStep?.(op, index);
                     data=await runOperation(op,itemParams);
                     if(prop && (params.rollbackOnError || managed)) await checkedProperty(prop);
                 }
@@ -2783,7 +2789,7 @@ const batchRun: OperationDefinition = {
                     data: (e as any)?.data,
                     cost: Date.now() - start,
                 });
-                if (stopOnError) {
+                if (stopOnError || (e as any)?.data?.code === 'TOOL_NOT_ENABLED') {
                     aborted = true;
                     break;
                 }
@@ -2933,7 +2939,9 @@ export function listOperations(): OperationInfo[] {
 }
 
 /** 按名字执行一个操作 */
-export async function runOperation(name: string, params: { [key: string]: any } = {}): Promise<any> {
+export async function runOperation(
+    name: string, params: { [key: string]: any } = {}, checkStep?: (op: string, index: number) => void
+): Promise<any> {
     const operation = registryMap[name];
     if (!operation) {
         const known = registry.map((item) => item.name).join(', ');
@@ -2956,5 +2964,6 @@ export async function runOperation(name: string, params: { [key: string]: any } 
             throw new Error(`${name} 的目标参数 ${key} 必须是字符串`);
         }
     }
+    if (name === 'batch.run' && checkStep) return operation.run({ ...params, [batchPolicy]: checkStep });
     return operation.run(params);
 }

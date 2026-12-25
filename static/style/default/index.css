@@ -3,11 +3,14 @@
  * 这样深浅色主题下都能正常显示。 */
 
 .mcp-panel {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 10px;
     padding: 10px;
     height: 100%;
+    overflow: auto;
+    overflow-wrap: anywhere;
     box-sizing: border-box;
     font-size: 12px;
     color: var(--color-normal-contrast, inherit);
@@ -26,6 +29,7 @@
 }
 
 .mcp-panel .group {
+    flex: none;
     border: 1px solid rgba(127, 127, 127, 0.28);
     border-radius: 4px;
     padding: 8px 10px 10px;
@@ -106,10 +110,42 @@
     color: var(--color-normal-contrast, inherit);
 }
 
-/* 发现新版本时的高亮提示 */
-.mcp-panel .status-text.update-available {
-    color: #e6a23c;
-    font-weight: 600;
+/* Keep both statuses visible even when the panel is docked at its minimum width. */
+.mcp-panel .panel-header {
+    display: grid;
+    flex: none;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+    gap: 10px;
+}
+
+.panel-header .group-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    min-height: 20px;
+}
+
+.panel-header .server-status { flex-wrap: nowrap; }
+.panel-header .status-dot { flex: none; }
+.panel-header .status-text { min-width: 0; word-break: normal; }
+.panel-header .btn { white-space: nowrap; }
+#update-badge {
+    padding: 1px 7px;
+    border-radius: 10px;
+    font-size: 11px;
+    line-height: 18px;
+    color: var(--color-normal-contrast, inherit);
+    background: rgba(127, 127, 127, .22);
+}
+
+#update-badge[data-state="available"] { color: #362100; background: #ffc462; }
+#update-badge[data-state="current"] { color: #123822; background: #8eddac; }
+#update-badge[data-state="error"] { color: #501910; background: #ffb5a6; }
+
+@container (max-width: 540px) {
+    .panel-header .btn { padding-inline: 6px; }
+    .panel-header .group { padding-inline: 7px; }
 }
 
 .mcp-panel .input {
@@ -140,3 +176,67 @@
     font-size: 11px;
     color: var(--color-normal-contrast-weakest, inherit);
 }
+
+/* 预设管理区折叠时不影响服务控制，展开后只让工具目录独立滚动。 */
+#presets {
+    --preset-blue: var(--color-focus-fill-normal, #1675bb);
+    --preset-rule: 1px solid rgba(127, 127, 127, .3);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.5;
+}
+
+#presets [hidden] { display: none !important; }
+#presets fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
+#presets .preset-heading { justify-content: space-between; }
+#presets .group-title { margin: 0; }
+#presets .input { flex: 1 1 150px; min-width: 0; height: 27px; }
+#presets select option, #presets select optgroup {
+    color: var(--color-normal-contrast, CanvasText);
+    background: var(--color-normal-fill-normal, Canvas);
+}
+#presets .btn.primary:not(:disabled) {
+    background: var(--preset-blue);
+    color: var(--color-focus-contrast, white);
+    border-color: transparent;
+}
+#presets .btn.primary:not(:disabled):hover { filter: brightness(1.1); }
+#presets .preset-metrics { gap: 3px 12px; }
+#preset-saving { margin-left: auto; }
+#presets .preset-track { background: rgba(127, 127, 127, .23); border-radius: 3px; }
+#preset-meter { height: 5px; width: 0; background: var(--preset-blue); border-radius: 3px; }
+#presets .preset-warning {
+    margin: 6px 0 0;
+    padding: 5px 8px;
+    background: rgba(230, 162, 60, .12);
+    border-left: 3px solid #dc9632;
+    white-space: pre-line;
+}
+#presets #preset-error { border-color: #e85959; background: rgba(230, 80, 80, .12); }
+#preset-manager { margin-top: 9px; padding-top: 9px; border-top: var(--preset-rule); }
+#presets .preset-filters { margin: 10px 0 6px; }
+#presets label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#presets label:hover { background: rgba(127, 127, 127, .13); }
+#presets input[type=checkbox] { flex: none; margin: 0; accent-color: var(--preset-blue); }
+#preset-tools {
+    max-height: clamp(180px, 46vh, 440px);
+    overflow: auto;
+    border: var(--preset-rule);
+    border-radius: 4px;
+}
+#preset-tools details + details { border-top: var(--preset-rule); }
+#preset-tools summary {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 5px 8px;
+    cursor: pointer;
+    font-weight: 600;
+    background: var(--color-normal-fill-normal, Canvas);
+    color: var(--color-normal-contrast, CanvasText);
+}
+#preset-tools summary span { float: right; font-weight: 400; }
+#preset-tools .preset-items { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 325px), 1fr)); }
+#preset-tools label { min-width: 0; padding: 5px 9px; scroll-margin-top: 34px; }
+#preset-tools label > span { flex: 1; }
+#preset-tools code { font: 11px Menlo, Consolas, monospace; opacity: .84; user-select: text; }
+#preset-tools .tip { margin: 10px; }

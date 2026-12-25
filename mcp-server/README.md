@@ -1,6 +1,6 @@
 # cocos-mcp-server
 
-本地版本 0.3.0 配合扩展 1.1.0。请查看 [完整的工具参数与 JSON Schema](tools.json)、[Creator 3.8.8 使用指南](../GUIDE.md) 和 [浏览器验证示例](../browser/README.md)。下方保留原版本的常用参数示例。新版本中父节点留空或指定 `@root` 代表当前文档根，无效目标会被拒绝。场景相机、Canvas 和实际运行画面可以分别截图。
+本地版本 0.4.0 配合扩展 1.2.2。请查看 [完整的工具参数与 JSON Schema](tools.json)、[预设使用指南](../GUIDE.md) 和 [浏览器验证示例](../browser/README.md)。场景相机、Canvas 和实际运行画面可以分别截图。
 
 自研的 Cocos Creator MCP Server。**独立进程、默认 Streamable HTTP 传输（兼容 stdio）、零第三方依赖**（MCP 协议手写实现，不引入任何现成 MCP 服务或 SDK）。
 
@@ -40,9 +40,15 @@ node extensions\cocos-mcp\mcp-server\index.js
 | `--stdio` | 退回旧的 stdio 传输（兼容保留） |
 | `--check` | 自检模式，见下 |
 
-会话约定：客户端 `POST /mcp` 调 `initialize`，响应头里拿到 `Mcp-Session-Id`，
-后续请求都必须带这个头；会话空闲 1 小时过期，过期后返回 404，重新 initialize 即可。
-`DELETE /mcp`（带会话头）可主动结束会话；`GET /mcp` 返回 405（本服务没有服务端主动推送）。
+客户端通过 `POST /mcp` 调用 `initialize`，从响应头获取 `Mcp-Session-Id` 并在后续请求中携带。以 `DELETE /mcp` 主动结束会话。
+
+### 工具预设和变更通知
+
+扩展控制台保存并应用预设，MCP 没有修改预设的工具。首次启用完整模式。后续 `tools/list` 只返回已应用的工具。服务会重新检查 `tools/call` 和批次中每个操作，即使客户端沿用旧清单。批处理使用点号操作名，命中未启用操作时整批不执行。
+
+服务声明 `tools.listChanged`。初始化后，HTTP 客户端可用会话头和 `Accept: text/event-stream` 请求 `GET /mcp`。普通探活 GET 和 HEAD 仍返回 405。stdio 使用原有协议通道。收到 `notifications/tools/list_changed` 后重新请求 `tools/list`。若客户端忽略通知，可手动刷新或重连。
+
+本机桥的 `/tools-version` 长轮询只负责唤醒 MCP 进程，权限检查使用当前清单。断桥时，进程最多保留此前确认的内置工具。新进程没有可靠清单时返回空列表，桥恢复后会重新获取。
 
 ## 前置条件
 
@@ -74,7 +80,7 @@ node extensions\cocos-mcp\mcp-server\index.js
 node extensions\cocos-mcp\mcp-server\index.js --check
 ```
 
-输出传输模式、桥状态、健康检查结果、完整工具列表。桥没起来时退出码为 1。
+输出传输模式、桥状态、健康检查结果、已启用的工具及其定义大小。桥没起来时退出码为 1。
 
 ## 接入 MCP 客户端
 
@@ -202,7 +208,7 @@ curl -s -X DELETE http://127.0.0.1:3002/mcp -H "Mcp-Session-Id: <会话 id>"
 | `bridge_status` | 桥接诊断（内置） | — |
 | `conventions` | Cocos Creator 3.8 开发规范查询（内置，不走桥）。写代码 / 搭层级 / 拆预制体前先读 | `section?`（按小节标题关键词过滤，如 `预制体`、`事件`、`交付`） |
 
-`conventions` 的规范源是 [`conventions.md`](./conventions.md)（与本文件同目录），改它即改规范；扩展面板的「写入 AGENTS.md」按钮会把同一份源写入项目根 `AGENTS.md`，供 ZCode / Claude Code 等工具自动读取。
+`conventions` 从同目录的 [conventions.md](./conventions.md) 读取规范，支持按章节查询。
 
 `node_create` 的 `parent` 取值：
 
@@ -281,7 +287,7 @@ node_bind_property({
 
 - MCP HTTP 端点默认监听 `127.0.0.1`。携带未允许 Origin 的请求返回 403，不发送 Origin 的原生 MCP 客户端可直接连接。
 - 需要鉴权时设置 `COCOS_MCP_TOKEN`，所有 MCP 请求必须带 `Authorization: Bearer <token>`，缺失返回 401；
-- 扩展桥只监听 `127.0.0.1`，拒绝携带 Origin 的请求。`/health`、`/op` 和 `/ops` 需要内部 Bearer token。`bridge_status` 根据探活结果和进程身份报告运行状态，诊断结果只包含连接与版本信息。
+- 扩展桥只监听 `127.0.0.1`，拒绝携带 Origin 的请求。`/health`、`/op`、`/ops` 和 `/tools-version` 需要内部 Bearer token。`bridge_status` 根据探活结果和进程身份报告运行状态，诊断结果只包含连接与版本信息。
 - 请求与响应全部是纯 JSON（跨进程 IPC 限制）。
 
 ## 开发

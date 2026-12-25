@@ -1,0 +1,90 @@
+{
+    "groups": {
+        "core": ["editor_info", "conventions", "bridge_status", "console_logs"],
+        "inspect": [
+            "scene_status",
+            "scene_tree",
+            "scene_validate",
+            "node_list_components",
+            "asset_list",
+            "asset_inspect",
+            "script_list",
+            "prefab_inspect"
+        ],
+        "edit": [
+            "asset_import",
+            "batch_run",
+            "node_add_component",
+            "node_bind_property",
+            "node_create",
+            "node_create_prefab",
+            "node_delete",
+            "node_remove_component",
+            "node_reparent",
+            "node_set_property",
+            "scene_capture",
+            "scene_create",
+            "scene_open",
+            "scene_reopen",
+            "scene_save",
+            "script_create"
+        ],
+        "ui": ["node_move", "project_set_design_resolution"],
+        "world": [
+            "node_get_bounds",
+            "node_align",
+            "node_set_transform",
+            "node_snap_ground",
+            "camera_frame_target",
+            "model_inspect",
+            "material_inspect",
+            "animation_preview"
+        ],
+        "preview": [
+            "debug_action",
+            "debug_capabilities",
+            "debug_query",
+            "preview_capture",
+            "preview_input",
+            "preview_inspect",
+            "preview_metrics",
+            "preview_start",
+            "preview_stop",
+            "preview_tree",
+            "preview_wait"
+        ],
+        "build": ["build_status", "build_verify", "build_web_mobile"]
+    },
+    "presets": [
+        {
+            "id": "all",
+            "name": "完整模式",
+            "groups": []
+        },
+        {
+            "id": "inspect",
+            "name": "基础检查",
+            "groups": ["core", "inspect"]
+        },
+        {
+            "id": "2d",
+            "name": "2D 开发",
+            "groups": ["core", "inspect", "edit", "ui"]
+        },
+        {
+            "id": "3d",
+            "name": "3D 开发",
+            "groups": ["core", "inspect", "edit", "world"]
+        },
+        {
+            "id": "debug",
+            "name": "运行调试",
+            "groups": ["core", "preview"]
+        },
+        {
+            "id": "build",
+            "name": "构建验收",
+            "groups": ["core", "build"]
+        }
+    ]
+}

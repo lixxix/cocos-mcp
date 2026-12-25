@@ -1,37 +1,71 @@
 <div id="app" class="mcp-panel">
     <div id="hint" class="hint" style="display: none"></div>
 
-    <section class="group">
-        <h3 class="group-title">MCP Server</h3>
-        <div class="row">
-            <span id="mcp-dot" class="status-dot stopped"></span>
-            <span id="mcp-status-text" class="status-text">检测中…</span>
-        </div>
-        <div class="row">
-            <label class="field"><span>端口</span><input id="input-mcp-port" class="input num" type="number" value="3002" min="1" max="65535" step="1" /></label>
-            <button id="btn-mcp-start" class="btn primary">启动 MCP</button>
-            <button id="btn-mcp-stop" class="btn danger" disabled>停止</button>
-            <button id="btn-reload" class="btn">重载扩展</button>
-        </div>
-        <p class="tip">MCP Server 以 Streamable HTTP 运行（node mcp-server/index.js），供 MCP 客户端通过 http://127.0.0.1:&lt;端口&gt;/mcp 接入</p>
-    </section>
+    <div class="panel-header">
+        <section id="server-section" class="group">
+            <h3 class="group-title">MCP Server</h3>
+            <div class="row server-status">
+                <span id="mcp-dot" class="status-dot stopped"></span>
+                <span id="mcp-status-text" class="status-text">检测中…</span>
+            </div>
+            <div class="row">
+                <label class="field"><span>端口</span><input id="input-mcp-port" class="input num" type="number" value="3002" min="1" max="65535" step="1" /></label>
+                <button id="btn-mcp-start" class="btn primary">启动 MCP</button>
+                <button id="btn-mcp-stop" class="btn danger" disabled>停止</button>
+                <button id="btn-reload" class="btn">重载扩展</button>
+            </div>
+            <p class="tip">通过 Streamable HTTP 接入，地址为 http://127.0.0.1:&lt;端口&gt;/mcp</p>
+        </section>
+        <section id="updates-section" class="group">
+            <h3 class="group-title">版本与更新<span id="update-badge" role="status">检查中…</span></h3>
+            <div class="row">
+                <span id="update-status-text" class="status-text">正在读取版本…</span>
+            </div>
+            <div class="row">
+                <button id="btn-check-update" class="btn">检查更新</button>
+                <button id="btn-apply-update" class="btn primary" disabled>一键更新</button>
+            </div>
+            <p id="update-tip" class="tip"></p>
+        </section>
+    </div>
 
-    <section class="group">
-        <h3 class="group-title">AI 协作规范</h3>
-        <div class="row">
-            <button id="btn-agents-md" class="btn primary">写入 AGENTS.md</button>
-            <span class="status-text">把设计规范写入项目根 AGENTS.md（幂等，可重复执行同步最新版）</span>
+    <section id="presets" class="group">
+        <div class="row preset-heading">
+            <h3 class="group-title">工具预设</h3>
+            <span id="preset-active">正在读取…</span>
         </div>
-        <p class="tip">规范源文件：mcp-server/conventions.md。MCP 侧也提供 conventions 工具供 AI 设计时查询；AGENTS.md 会被 ZCode / Claude Code 等工具自动读取</p>
-    </section>
-
-    <section class="group">
-        <h3 class="group-title">版本与更新</h3>
-        <div class="row">
-            <span id="update-status-text" class="status-text">检查中…</span>
-            <button id="btn-check-update" class="btn">检查更新</button>
-            <button id="btn-apply-update" class="btn primary" disabled>一键更新</button>
-        </div>
-        <p class="tip">更新源：GitHub 仓库 main 分支（扩展 package.json 的 update 字段）。更新前自动停 MCP Server，完成后自动重载扩展，MCP 需重新点启动</p>
+        <fieldset id="preset-controls" disabled>
+            <div class="row">
+                <select id="preset-select" class="input" aria-label="选择工具预设"></select>
+                <button id="preset-apply" class="btn primary">应用</button>
+                <button id="preset-manage" class="btn" aria-controls="preset-manager" aria-expanded="false">管理</button>
+            </div>
+            <div class="row preset-metrics">
+                <span>启用工具 <b id="preset-count">—</b></span>
+                <span id="preset-size"></span>
+                <span id="preset-saving"></span>
+            </div>
+            <div class="preset-track" aria-hidden="true"><div id="preset-meter"></div></div>
+            <p class="tip" id="preset-status" role="status"></p>
+            <p class="preset-warning" id="preset-update" hidden></p>
+            <p class="preset-warning" id="preset-dependencies" hidden></p>
+            <div id="preset-manager" hidden>
+                <div class="row">
+                    <input id="preset-name" class="input" placeholder="输入自定义预设名称" maxlength="64" aria-label="自定义预设名称" />
+                    <button id="preset-save" class="btn">保存</button>
+                    <button id="preset-copy" class="btn">另存为</button>
+                    <button id="preset-delete" class="btn danger">删除</button>
+                    <button id="preset-reset" class="btn">撤销编辑</button>
+                </div>
+                <p class="tip" id="preset-help"></p>
+                <div class="row preset-filters">
+                    <input id="preset-search" class="input" type="search" placeholder="搜索工具名、中文名称或模块" aria-label="搜索工具" />
+                    <label><input type="checkbox" id="preset-selected" />仅看已选</label>
+                </div>
+                <div id="preset-tools" aria-label="工具列表"></div>
+            </div>
+        </fieldset>
+        <p id="preset-warning" class="preset-warning" hidden></p>
+        <p id="preset-error" class="preset-warning" role="alert" hidden></p>
     </section>
 </div>

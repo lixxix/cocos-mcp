@@ -5,9 +5,8 @@ import { log } from './logger';
 import { MAIN_BUILD } from './build-info';
 import { stopBuilds } from './build-ops';
 import { stopPreviews } from './preview-ops';
-import { startBridge, stopBridge, getBridge } from './bridge';
+import { startBridge, stopBridge, getBridge, presetMessage } from './bridge';
 import { startMcpServer, stopMcpServer, mcpServerStatus, McpServerState } from './mcp-process';
-import { writeAgentsMd, AgentsMdResult } from './agents-md';
 import { checkForUpdate, applyUpdate as applyUpdateOp, UpdateCheckResult, UpdateApplyResult } from './updater';
 import { OperationRequest, OperationResult } from './types';
 
@@ -15,7 +14,7 @@ import { OperationRequest, OperationResult } from './types';
  * 扩展主进程。
  *
  * 这里是自研 MCP 服务的唯一可信执行端：
- *  - 面板按钮通过消息调用这里的 mcp-start / mcp-stop / mcp-status / agents-md-write；
+ *  - 面板通过消息管理 MCP 服务和工具预设。
  *  - MCP Server 把 tool 调用翻译成 { op, params }，经本地 HTTP 桥（bridge.ts）
  *    在本进程内直接执行 operations（不经过 run-operation 消息）；
  *  - run-operation / list-operations 消息保留给外部脚本与调试；
@@ -33,6 +32,12 @@ export const methods: { [key: string]: (...any: any) => any } = {
     openPanel() {
         Editor.Panel.open(packageJSON.name);
     },
+
+    // Panel-only configuration. Deliberately excluded from the MCP operation registry.
+    presetState() { return presetMessage('state'); },
+    presetSave(input: unknown) { return presetMessage('save', input); },
+    presetDelete(input: unknown) { return presetMessage('delete', input); },
+    presetApply(input: unknown) { return presetMessage('apply', input); },
 
     /**
      * 统一操作入口：执行任意 op（MCP 工具默认走 HTTP 桥，不经过本消息）
@@ -125,13 +130,6 @@ export const methods: { [key: string]: (...any: any) => any } = {
      */
     async mcpStatus(): Promise<McpServerState> {
         return mcpServerStatus();
-    },
-
-    /**
-     * 把扩展内 mcp-server/conventions.md 设计规范写入项目根 AGENTS.md（幂等）
-     */
-    agentsMdWrite(): AgentsMdResult {
-        return writeAgentsMd();
     },
 
     /**

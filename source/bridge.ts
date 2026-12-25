@@ -1,9 +1,10 @@
 import { createServer, IncomingMessage, Server, ServerResponse } from 'http';
 import { randomBytes } from 'crypto';
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { getLogDir, log } from './logger';
 import { MAIN_BUILD } from './build-info';
+import { PresetCommand, PresetRuntime } from './preset-runtime';
 
 /**
  * 本地 HTTP 桥
@@ -37,13 +38,54 @@ export interface BridgeInfo {
 
 let server: Server | null = null;
 let info: BridgeInfo | null = null;
+let runtime: PresetRuntime | null = null;
+
+function presets(operations?: typeof import('./operations')): PresetRuntime {
+    if (!runtime) runtime = new PresetRuntime(Editor.Project.path, (operations || freshOperations()).listOperations());
+    else if (operations) runtime.refresh(operations.listOperations());
+    return runtime;
+}
+
+/** Editor IPC only. A stale or temporary bridge must not accept project settings. */
+export function presetMessage(command: PresetCommand, input?: unknown) {
+    try {
+        if (!info || !server) throw Error('编辑器桥尚未就绪，请稍后重试');
+        const current = JSON.parse(readFileSync(info.file, 'utf8'));
+        if (current.token !== info.token || current.build !== MAIN_BUILD || current.port !== info.port)
+            throw Error('当前桥与扩展版本不一致，请重载扩展后再操作');
+        return presets().panel(command, input);
+    } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+}
+
+/** One bounded request per MCP process. Do not poll or reload the registry on each idle wait. */
+function watchTools(req: IncomingMessage, res: ServerResponse) {
+    const source = presets();
+    const since = new URL(req.url || '/', 'http://127.0.0.1').searchParams.get('since');
+    const reply = () => {
+        if (res.destroyed || res.writableEnded) return;
+        if (runtime !== source) sendJson(res, 503, { ok: false });
+        else sendJson(res, 200, { ok: true, version: source.directory.version });
+    };
+    if (since !== source.directory.version) return reply();
+    const cleanup = () => {
+        clearTimeout(timer);
+        unsubscribe();
+        res.removeListener('close', cleanup);
+    };
+    const finish = () => { cleanup(); reply(); };
+    const unsubscribe = source.subscribe(finish);
+    const timer = setTimeout(finish, 20000);
+    res.once('close', cleanup);
+}
 
 /**
  * 每次调用都重新加载 operations 模块。
  * 这样改完操作层代码后，只需要重新编译 dist，MCP 侧立刻生效，
  * 不用重载扩展（重载扩展只在改了 contributions / 场景脚本时才需要）。
  */
-function freshOperations(): any {
+function freshOperations(): typeof import('./operations') {
     const modulePath = require.resolve('./operations');
     delete require.cache[modulePath];
     return require(modulePath);
@@ -123,8 +165,13 @@ export function startBridge(): BridgeInfo | null {
                     return;
                 }
 
+                if (req.method === 'GET' && url === '/tools-version') {
+                    watchTools(req, res);
+                    return;
+                }
+
                 if (req.method === 'GET' && url === '/ops') {
-                    sendJson(res, 200, { ok: true, ops: freshOperations().listOperations() });
+                    sendJson(res, 200, { ok: true, ...presets(freshOperations()).directory });
                     return;
                 }
 
@@ -141,7 +188,10 @@ export function startBridge(): BridgeInfo | null {
                     const params = payload.params || {};
                     const start = Date.now();
                     try {
-                        const data = await freshOperations().runOperation(op, params);
+                        const operations = freshOperations();
+                        const current = presets(operations);
+                        current.authorize(op, params);
+                        const data = await operations.runOperation(op, params, current.checkStep);
                         sendJson(res, 200, { ok: true, op, data, cost: Date.now() - start, ts: Date.now() });
                     } catch (e: any) {
                         const message = e && e.message ? e.message : String(e);
@@ -196,6 +246,9 @@ export function startBridge(): BridgeInfo | null {
 
 /** 停止桥（幂等） */
 export function stopBridge(): void {
+    const old = runtime;
+    runtime = null;
+    old?.close();
     if (server) {
         try {
             server.close();

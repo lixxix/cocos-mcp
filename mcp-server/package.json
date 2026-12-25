@@ -1,6 +1,6 @@
 {
     "name": "cocos-mcp-server",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "private": true,
     "description": "自研 Cocos Creator MCP Server（默认 Streamable HTTP，兼容 stdio，零第三方依赖）",
     "main": "index.js",

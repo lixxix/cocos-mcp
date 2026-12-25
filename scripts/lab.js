@@ -26,7 +26,7 @@ async function main() {
     console.log('MCP tools', tools.length);
     const info = await call('editor_info');
     assert.equal(fs.realpathSync(info.projectPath), root);
-    assert.equal(info.extensionVersion, '1.1.0');
+    assert.equal(info.extensionVersion, require('../package.json').version);
     const scene = await call('scene_status');
     console.log(scene.sceneName, scene.nodeCount, scene.isDirty);
     save('status', scene);

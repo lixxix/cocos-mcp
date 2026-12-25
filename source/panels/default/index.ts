@@ -2,17 +2,18 @@ import { readFileSync, existsSync } from 'fs-extra';
 import { join } from 'path';
 import { log, getLogDir } from '../../logger';
 import { MAIN_BUILD, PANEL_BUILD } from '../../build-info';
+import { PresetPanel } from './preset-panel';
 
 /**
  * Cocos MCP 控制面板
  *
- * 面板不含业务逻辑，只提供四件事：
+ * 面板功能：
  *  1. 启动 / 停止 MCP Server（状态每 2.5 秒自动刷新）；
- *  2. 把设计规范写入项目根 AGENTS.md；
- *  3. 检查更新 / 一键更新（更新后自动重载扩展）；
+ *  2. 预览、管理和应用工具预设（只通过主进程消息调用）。
+ *  3. 检查更新 / 一键更新（更新后自动重载扩展）。
  *  4. 重载扩展。
  *
- * 全部通过消息调用扩展主进程；消息通道不通（主进程尚未重载）时
+ * 除预设管理以外，消息通道不通（主进程尚未重载）时
  * 自动兜底直连最新的 dist/main.js，改完代码不重启编辑器也能用。
  */
 
@@ -27,6 +28,32 @@ interface PanelElements {
 
 /** MCP Server 状态轮询定时器 */
 let mcpTimer: any = null;
+let presets: PresetPanel | undefined;
+
+async function confirmPresetChange(message: string, action: string): Promise<boolean> {
+    const result = await Editor.Dialog.warn(message, {
+        title: '工具预设', buttons: ['取消', action], default: 0, cancel: 0,
+    });
+    return result.response === 1;
+}
+
+/** 临时桥和旧版主进程可能持有不同的配置，不允许绕过主进程写入。 */
+async function requestPreset(method: string, args?: object) {
+    const file = join(getLogDir(), 'bridge.json');
+    const unavailable = '主进程与活动桥尚未同步，工具预设暂不可用。请重载扩展。';
+    let bridge;
+    try {
+        bridge = JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+        throw new Error(unavailable);
+    }
+    if (bridge?.build !== MAIN_BUILD || !bridge.port) throw new Error(unavailable);
+    if (method !== 'preset-state') {
+        const status: any = await Editor.Message.request(EXTENSION_NAME, 'bridge-status');
+        if (!status?.running || status.build !== MAIN_BUILD || status.port !== bridge.port) throw new Error(unavailable);
+    }
+    return Editor.Message.request(EXTENSION_NAME, method, args);
+}
 
 /** 顶部提示条（操作结果反馈） */
 function showHint(elements: PanelElements, text: string): void {
@@ -111,7 +138,6 @@ const DIRECT_METHOD_MAP: { [key: string]: string } = {
     'mcp-start': 'mcpStart',
     'mcp-stop': 'mcpStop',
     'mcp-status': 'mcpStatus',
-    'agents-md-write': 'agentsMdWrite',
     'check-update': 'checkUpdate',
     'apply-update': 'applyUpdate',
 };
@@ -186,36 +212,42 @@ async function refreshMcpStatus(elements: PanelElements): Promise<void> {
 /** 把 check-update 的返回渲染到「版本与更新」区块 */
 function renderUpdateState(elements: PanelElements, result: any): void {
     const text = elements.updateStatusText;
+    const badge = elements.updateBadge;
+    const tip = elements.updateTip;
     const btnApply = elements.btnApplyUpdate as HTMLButtonElement | null;
-    if (!text) return;
+    if (!text || !badge || !tip) return;
+    const current = result?.current ? '当前 v' + result.current : '版本未知';
+    text.textContent = current;
+    if (btnApply) btnApply.disabled = true;
     if (result?.localOnly) {
-        text.textContent = 'v' + result.current + ' · 本地定制版，使用本地安装包升级';
-        if (btnApply) btnApply.disabled = true;
-        return;
-    }
-
-    const suffix = result && result.cached ? '（1 小时内缓存）' : '';
-    if (result && result.ok) {
+        badge.dataset.state = 'local';
+        badge.textContent = '本地版';
+        tip.textContent = '未启用在线检查，请使用本地安装包升级。';
+    } else if (result?.ok) {
+        badge.dataset.state = result.hasUpdate ? 'available' : 'current';
+        badge.textContent = result.hasUpdate ? '有更新' : '已是最新';
         if (result.hasUpdate) {
-            text.textContent = `当前 v${result.current} · 最新 v${result.latest}${suffix}，发现新版本！`;
-            text.classList.add('update-available');
+            text.textContent = current + ' → 新版 v' + result.latest;
             if (btnApply) btnApply.disabled = false;
-        } else {
-            text.textContent = `当前 v${result.current} · 已是最新${suffix}`;
-            text.classList.remove('update-available');
-            if (btnApply) btnApply.disabled = true;
         }
+        tip.textContent = (result.cached ? '结果缓存于 1 小时内。' : '') +
+            (result.hasUpdate ? '更新会停止 MCP 服务并重载扩展，完成后请重新启动服务。' : '点击「检查更新」可立即刷新。');
     } else {
-        text.classList.remove('update-available');
-        const error = result && result.error ? `：${result.error}` : '';
-        text.textContent = `当前 v${result && result.current ? result.current : '?'} · 检查失败${error}`;
-        if (btnApply) btnApply.disabled = true;
+        badge.dataset.state = 'error';
+        badge.textContent = '检查失败';
+        tip.textContent = result?.error || '请稍后重试。';
     }
 }
 
 /** 请求检查更新并刷新「版本与更新」区块；force=true 跳过缓存强制联网 */
 async function refreshUpdateState(elements: PanelElements, force: boolean): Promise<void> {
     const btnCheck = elements.btnCheckUpdate as HTMLButtonElement | null;
+    const btnApply = elements.btnApplyUpdate as HTMLButtonElement | null;
+    if (btnApply) btnApply.disabled = true;
+    if (elements.updateBadge) {
+        elements.updateBadge.dataset.state = 'checking';
+        elements.updateBadge.textContent = '检查中…';
+    }
     if (btnCheck) btnCheck.disabled = true;
     try {
         const result = await callMcpMethod('check-update', { force });
@@ -278,11 +310,13 @@ module.exports = Editor.Panel.define({
         btnMcpStart: '#btn-mcp-start',
         btnMcpStop: '#btn-mcp-stop',
         inputMcpPort: '#input-mcp-port',
-        btnAgentsMd: '#btn-agents-md',
         updateStatusText: '#update-status-text',
+        updateBadge: '#update-badge',
+        updateTip: '#update-tip',
         btnCheckUpdate: '#btn-check-update',
         btnApplyUpdate: '#btn-apply-update',
         btnReload: '#btn-reload',
+        presets: '#presets',
     },
     ready() {
         const elements = this.$ as unknown as PanelElements;
@@ -328,26 +362,14 @@ module.exports = Editor.Panel.define({
         }
 
         void refreshMcpStatus(elements);
+        if (elements.presets) {
+            presets = new PresetPanel(elements.presets, requestPreset, confirmPresetChange);
+            void presets.refresh();
+        }
         mcpTimer = setInterval(() => {
             void refreshMcpStatus(elements);
+            void presets?.refresh();
         }, 2500);
-
-        // ---- AGENTS.md 规范注入 ----
-        const agentsMdButton = elements.btnAgentsMd;
-        if (agentsMdButton) {
-            agentsMdButton.addEventListener('click', () => {
-                void callMcpMethod('agents-md-write').then((result: any) => {
-                    if (result && result.ok) {
-                        const actionText = result.action === 'created' ? '已创建' : result.action === 'updated' ? '已更新' : '已追加';
-                        showHint(elements, `${actionText} ${result.file}（${result.bytes} 字节）。AI 助手下次会话会自动读取。`);
-                    } else {
-                        showHint(elements, `写入失败：${result && result.error ? result.error : '未知错误'}`);
-                    }
-                }).catch((e: any) => {
-                    showHint(elements, `写入失败：${e && e.message ? e.message : String(e)}`);
-                });
-            });
-        }
 
         // ---- 版本与更新：打开面板自动检查（走缓存），按钮可强制刷新/一键更新 ----
         const btnCheckUpdate = elements.btnCheckUpdate as HTMLButtonElement | null;
@@ -362,10 +384,9 @@ module.exports = Editor.Panel.define({
             btnApplyUpdate.addEventListener('click', () => {
                 if (btnCheckUpdate) btnCheckUpdate.disabled = true;
                 btnApplyUpdate.disabled = true;
-                const statusText = elements.updateStatusText;
-                if (statusText) {
-                    statusText.classList.remove('update-available');
-                    statusText.textContent = '正在更新：下载 → 解压 → 覆盖扩展目录…（可能需要几十秒）';
+                if (elements.updateBadge) {
+                    elements.updateBadge.dataset.state = 'installing';
+                    elements.updateBadge.textContent = '更新中…';
                 }
                 void callMcpMethod('apply-update').then((result: any) => {
                     if (result && result.ok) {
@@ -388,7 +409,9 @@ module.exports = Editor.Panel.define({
         // ---- 重载扩展 ----
         const reloadButton = elements.btnReload;
         if (reloadButton) {
-            reloadButton.addEventListener('click', () => {
+            reloadButton.addEventListener('click', async () => {
+                if (presets && !await presets.canDiscard()) return;
+                presets?.discard();
                 reloadExtension(elements);
             });
         }
@@ -396,7 +419,12 @@ module.exports = Editor.Panel.define({
         // 桥自愈：主进程未重载时在面板进程内临时起桥，保证 MCP 可用
         ensureFreshBridge(elements);
     },
+    beforeClose() {
+        return presets?.canDiscard();
+    },
     close() {
+        presets?.dispose();
+        presets = undefined;
         if (mcpTimer) {
             clearInterval(mcpTimer);
             mcpTimer = null;
